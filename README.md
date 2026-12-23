@@ -42,21 +42,17 @@ flowchart LR
     pull["qwen-memory-pull: backup copies"]
   end
   webnet["Web: search, pages"]
-  gcal["Google Calendar"]
 
   sig <-->|"Note to Self"| sigsrv
   bridge -->|"fetches and sends, outgoing only"| sigsrv
   bridge -->|"prompt (tailnet)"| llama
   bridge --> db
-  bridge --> gcal
-  bridge -->|"web search (tailnet)"| search
   web -->|"HTTPS"| caddy
   caddy -->|"every request: logged in?"| auth
   caddy -->|"chat page and prompts (tailnet)"| llama
   caddy -->|"/memory-tool"| mem
-  caddy -->|"/search-tool (tailnet)"| search
+  server -->|"web search for Signal and chat page (tailnet)"| search
   mem --> db
-  mem --> gcal
   search --> webnet
   qc --> ts
   ts -->|"prompt (tailnet)"| llama

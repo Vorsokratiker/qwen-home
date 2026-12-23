@@ -80,6 +80,24 @@
 		}
 	}
 
+	# speech for the chat page (speech-tool on this server, SPEECH=yes), same login
+	@speech path /speech-tool/*
+	handle @speech {
+		route {
+			request_header -Remote-User
+			forward_auth 127.0.0.1:9091 {
+				uri /authelia/api/authz/forward-auth
+				copy_headers Remote-User
+			}
+			request_body {
+				max_size 2MB
+			}
+			reverse_proxy 127.0.0.1:8096 {
+				header_up -Cookie
+			}
+		}
+	}
+
 	# the chat page with a log-out button (files in /etc/caddy/model-page); everything else comes unchanged from the laptop
 	@page path / /index.html /service-worker.js
 	handle @page {

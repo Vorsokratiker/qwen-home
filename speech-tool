@@ -1,0 +1,185 @@
+#!/usr/bin/env -S python3 -I
+"""Speech for the model's chat page, German only, on the always-on server (qwen-speech.service). No cloud service is used.
+
+  POST /speech-tool/stt   a WAV file (16 kHz, mono, 16 bit, at most 60 s)  ->  {"text": "..."}     whisper.cpp
+  POST /speech-tool/tts   {"text": "..."} (at most 1000 characters)        ->  a WAV file          Piper
+
+whisper-cli runs once per recording, so its memory is free again afterwards; Piper's voice is loaded with the first
+sentence and stays. One recording and one sentence at a time. Like memory-tool it has no login of its own: Caddy asks
+Authelia and passes the login name in Remote-User (and removes one the browser sends). Recordings are deleted right after
+reading them, and neither they nor any text is logged.
+"""
+import array, io, json, math, os, re, subprocess, sys, tempfile, threading, wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("SPEECH_TOOL_PORT", "8096"))
+PATH = "/speech-tool"
+ORIGINS = set(os.environ.get("SPEECH_TOOL_ORIGINS", "").split())
+WHISPER = os.environ.get("WHISPER_CLI", "/opt/qwen-speech/whisper-cli")
+MODEL = os.environ.get("WHISPER_MODEL", "/opt/qwen-speech/ggml-small-q8_0.bin")
+VOICE = os.environ.get("PIPER_VOICE", "/opt/qwen-speech/de_DE-thorsten-medium.onnx")
+THREADS = int(os.environ.get("SPEECH_THREADS", "2"))
+MAX_S = 60
+MAX_CHARS = 1000
+QUIET = 60          # loudest tenth of a second below this level (of 32767) = nothing was said; Whisper invents text then
+
+stt_lock, tts_lock = threading.Lock(), threading.Lock()
+voice = None
+
+
+class Refused(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def loudest(pcm):
+    a = array.array("h", pcm)
+    return max((math.sqrt(sum(x * x for x in a[i:i + 1600:4]) / len(a[i:i + 1600:4])) for i in range(0, len(a), 1600)),
+               default=0)
+
+
+def whisper(f, *extra):
+    r = subprocess.run([WHISPER, "-m", MODEL, "-l", "de", "-t", str(THREADS), "-ng", "-nt", "-np", "-sns", *extra, "-f", f],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    if r.returncode:
+        print("whisper-cli failed with code", r.returncode, file=sys.stderr, flush=True)
+        raise Refused(500, "the recording could not be written down")
+    return " ".join(r.stdout.decode("utf-8", "replace").split())
+
+
+def stt(body):
+    try:
+        with wave.open(io.BytesIO(body)) as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+                raise Refused(400, "the recording must be 16 kHz, mono, 16 bit")
+            pcm = w.readframes(16000 * MAX_S + 1)
+    except (wave.Error, EOFError):
+        raise Refused(400, "not a WAV file")
+    if len(pcm) > 2 * 16000 * MAX_S:
+        raise Refused(413, "the recording is longer than %d seconds" % MAX_S)
+    if len(pcm) < 2 * 16000 * 0.3 or loudest(pcm) < QUIET:
+        return {"text": ""}
+    if not stt_lock.acquire(timeout=60):
+        raise Refused(503, "busy")
+    try:
+        with tempfile.TemporaryDirectory(prefix="speech-") as d:
+            f = os.path.join(d, "in.wav")
+            with wave.open(f, "wb") as w:       # written anew: whisper-cli only ever sees a file made here
+                w.setframerate(16000), w.setnchannels(1), w.setsampwidth(2)
+                w.writeframes(pcm)
+            # Whisper always looks at 30 s (1500 steps), also for a short question: 15 s of work on 2 vCPUs. Only as much
+            # as was said, and some room, takes 3 to 7 s. If it starts to repeat itself (too many words), the long way.
+            seconds = len(pcm) / 32000
+            window = max(256, math.ceil((seconds * 50 + 150) / 64) * 64)
+            text = whisper(f, "-ac", str(window)) if window < 1500 else whisper(f)
+            if window < 1500 and len(text.split()) > 5 * seconds + 5:
+                text = whisper(f)
+            return {"text": text}
+    except subprocess.TimeoutExpired:
+        raise Refused(504, "writing down the recording took too long")
+    finally:
+        stt_lock.release()
+
+
+def speakable(t):
+    """The answer without what nobody wants to hear: code, tables' lines, link addresses, Markdown signs, emoji."""
+    t = re.sub(r"```.*?(```|$)", " ", t, flags=re.S)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+", " ", t)
+    t = re.sub(r"^\s*\|?[\s:|-]*-{3}[\s:|-]*$", " ", t, flags=re.M)
+    t = re.sub(r"^\s*(#{1,6}|>|[-*+])\s+", "", t, flags=re.M)
+    t = re.sub(r"\s*\|\s*", ", ", t)
+    t = re.sub(r"[*`~]|(?<!\w)_+|_+(?!\w)", "", t)
+    t = re.sub("[\u2190-\u21ff\u2300-\u27bf\u2b00-\u2bff\ufe0f\u200d\U0001f000-\U0001faff]", " ", t)
+    t = re.sub(r"\s+", " ", t).strip(" ,")
+    return t if re.search(r"\w", t) else ""
+
+
+def tts(text):
+    global voice
+    text = speakable(text)
+    if not text:
+        return b""
+    if not tts_lock.acquire(timeout=60):
+        raise Refused(503, "busy")
+    try:
+        if voice is None:
+            import onnxruntime
+            from piper_tts import PiperVoice
+            v = PiperVoice.load(VOICE)
+            o = onnxruntime.SessionOptions()
+            o.intra_op_num_threads, o.inter_op_num_threads = THREADS, 1
+            o.add_session_config_entry("session.intra_op.allow_spinning", "0")    # do not burn CPU time between sentences
+            v.session = onnxruntime.InferenceSession(VOICE, sess_options=o, providers=["CPUExecutionProvider"])
+            voice = v
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            voice.synthesize_wav(text, w)
+        return out.getvalue()
+    finally:
+        tts_lock.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 60
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, b=b"", kind="application/json"):
+        if not isinstance(b, bytes):
+            b = json.dumps(b).encode()
+        self.send_response(code)
+        if b:
+            self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(b)))
+        if self.close_connection:    # announce it, or Caddy sends its next request into the closed connection (503)
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def refuse(self, code, text):
+        self.close_connection = True      # the body may be unread
+        self.send(code, {"error": text})
+
+    def do_GET(self):
+        self.refuse(405 if self.path in (PATH + "/stt", PATH + "/tts") else 404, "not available")
+
+    do_DELETE = do_PUT = do_OPTIONS = do_GET
+
+    def do_POST(self):
+        what = {PATH + "/stt": (stt, 44 + 2 * 16000 * MAX_S + 4096), PATH + "/tts": (tts, 16384)}.get(self.path)
+        size = self.headers.get("Content-Length", "")
+        if not what:
+            return self.refuse(404, "not available")
+        # browsers name the page a POST comes from; another site must not use the login
+        if self.headers.get("Origin") not in ORIGINS or not (self.headers.get("Remote-User") or "").strip():
+            return self.refuse(403, "not allowed")
+        if not size.isdigit() or int(size) > what[1]:
+            return self.refuse(413, "too long")
+        body = self.rfile.read(int(size))
+        try:
+            if what[0] is stt:
+                return self.send(200, stt(body))
+            try:
+                text = json.loads(body)["text"]
+            except (ValueError, KeyError, TypeError):
+                raise Refused(400, "invalid request")
+            if not isinstance(text, str) or len(text) > MAX_CHARS:
+                raise Refused(400, "text missing or longer than %d characters" % MAX_CHARS)
+            b = tts(text)
+            self.send(200 if b else 204, b, "audio/wav")
+        except Refused as e:
+            self.send(e.code, {"error": str(e)})
+        except Exception as e:
+            print("%s failed: %s" % (self.path, type(e).__name__), file=sys.stderr, flush=True)
+            self.send(500, {"error": "failed"})
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

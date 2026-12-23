@@ -1,0 +1,240 @@
+<button id="gate-speech" type="button" aria-pressed="false" title="Speech mode: ask by voice, answers are read aloud (German)">Speech: off</button>
+<button id="gate-mic" type="button" hidden aria-label="Speak"></button>
+<div id="gate-speech-note" role="status" hidden></div>
+<style>
+#gate-speech{position:fixed;top:14px;right:96px;z-index:40;padding:5px 12px;border-radius:999px;font:500 13px/1.4 system-ui,sans-serif;cursor:pointer;color:#444;background:#fffc;border:1px solid #8885}
+#gate-speech:hover,#gate-speech:focus-visible{color:#000;border-color:#888}
+#gate-speech[aria-pressed=true]{color:#fff;background:#2563eb;border-color:#2563eb}
+.dark #gate-speech:not([aria-pressed=true]){color:#ccc;background:#222c}
+#gate-mic{position:fixed;right:20px;bottom:150px;z-index:40;width:64px;height:64px;border:0;border-radius:50%;font-size:26px;line-height:64px;padding:0;cursor:pointer;color:#fff;background:#2563eb;box-shadow:0 2px 10px #0006;touch-action:manipulation}
+#gate-mic[data-state=recording]{background:#dc2626}
+#gate-mic[data-state=writing]{background:#6b7280;cursor:progress}
+#gate-mic[data-state=speaking]{background:#059669}
+#gate-speech-note{position:fixed;right:20px;bottom:222px;z-index:40;max-width:min(320px,80vw);padding:6px 12px;border-radius:12px;font:13px/1.4 system-ui,sans-serif;color:#fff;background:#222e}
+@media (max-width:640px){#gate-speech{top:52px;right:16px}}
+#gate-mic[hidden],#gate-speech-note[hidden]{display:none}
+</style>
+<script>
+// Speech mode (speech-tool on the server). Tap the microphone, speak, tap again: the text goes into the message box and is
+// sent; the answer is read aloud sentence by sentence while it is written. A tap while it speaks makes it quiet.
+(() => {
+	const KEY = 'gate.speech', MAX_MS = 58000;
+	const toggle = document.getElementById('gate-speech'), mic = document.getElementById('gate-mic');
+	const note = document.getElementById('gate-speech-note');
+	const ICON = { idle: '🎤', recording: '⏹', writing: '…', speaking: '🔇' };
+	const LABEL = { idle: 'Speak', recording: 'Stop and send', writing: 'Writing it down', speaking: 'Stop reading aloud' };
+	let on = false, state = 'idle', ctx = null, recorder = null, stream = null, limit = 0, noteTimer = 0;
+	let run = 0, waiting = [], working = false, source = null, played = null;    // run: raised to drop everything still to be said
+
+	const show = (s) => { state = s; mic.dataset.state = s; mic.textContent = ICON[s]; mic.setAttribute('aria-label', LABEL[s]); mic.title = LABEL[s]; };
+	const say = (text) => {
+		clearTimeout(noteTimer);
+		note.textContent = text; note.hidden = !text;
+		if (text) noteTimer = setTimeout(() => { note.hidden = true; }, 7000);
+	};
+	const audio = () => {       // phones allow sound only after a tap, so every tap comes through here
+		ctx ??= new (window.AudioContext || window.webkitAudioContext)();
+		if (ctx.state !== 'running') ctx.resume();
+		return ctx;
+	};
+	const post = async (what, body, type) => {
+		const r = await fetch('/speech-tool/' + what, { method: 'POST', body, headers: { 'Content-Type': type } });
+		if (r.status === 204) return null;
+		if (!(r.headers.get('content-type') || '').startsWith(what === 'tts' ? 'audio/' : 'application/json') || !r.ok) {
+			let why = r.status === 401 || r.redirected ? 'please log in again' : 'error ' + r.status;
+			try { why = (await r.json()).error || why; } catch {}
+			throw new Error(why);
+		}
+		return what === 'tts' ? r.arrayBuffer() : r.json();
+	};
+
+	// ---- reading aloud
+	const quiet = () => {
+		run++; waiting = [];
+		try { source?.stop(); } catch {}
+		source = null;
+		played?.();              // paused sound never reports its end
+		if (state === 'speaking') show('idle');
+	};
+	const play = (buffer) => new Promise((done) => {
+		played = done;
+		source = audio().createBufferSource();
+		source.buffer = buffer; source.connect(ctx.destination); source.onended = done; source.start();
+	});
+	const fetchSound = async (text) => {
+		const wav = await post('tts', JSON.stringify({ text }), 'application/json');
+		return wav && audio().decodeAudioData(wav);
+	};
+	const speak = async (text) => {
+		waiting.push({ text });
+		if (working) return;
+		working = true;
+		try {
+			while (waiting.length) {
+				const mine = run, item = waiting.shift();
+				const sound = item.sound || fetchSound(item.text);
+				let buffer;
+				try { buffer = await sound; } catch (e) { if (mine === run) { say('Reading aloud: ' + e.message); quiet(); } continue; }
+				if (mine !== run || !buffer) continue;
+				if (state === 'idle') show('speaking');
+				const next = waiting[0];         // the next sentence is made while this one plays
+				if (next && !next.sound) { next.sound = fetchSound(next.text); next.sound.catch(() => {}); }
+				await play(buffer);
+			}
+		} finally {
+			working = false;
+			if (state === 'speaking') show('idle');
+		}
+	};
+	// Cuts text that is still being written into sentences; code blocks are left out.
+	const sentences = (out) => {
+		let rest = '', code = false;
+		const END = /[.!?…:]["'“”»«)*_]*\s+|\n+/g;
+		const cut = (final) => {
+			for (;;) {
+				const fence = rest.indexOf('```');
+				if (code) {
+					if (fence < 0) { rest = final ? '' : rest.slice(-2); return; }
+					rest = rest.slice(fence + 3); code = false; continue;
+				}
+				const text = fence < 0 ? rest : rest.slice(0, fence);
+				let at = 0, m;
+				END.lastIndex = 0;
+				while ((m = END.exec(text))) {
+					const upTo = m.index + m[0].length, before = text.slice(0, m.index);
+					// "3. Januar", "z. B.", "Dr. X" are no ends of a sentence, and very short pieces wait for the next
+					if (m[0][0] === '.' && /(^|[\s(.])(\d+|\p{L}|Dr|Nr|Prof|Str|ca|bzw|usw|vgl|evtl|inkl|Hr|Fr)$/iu.test(before)) continue;
+					if (upTo - at < 25 && !m[0].includes('\n')) continue;
+					out(text.slice(at, upTo)); at = upTo;
+				}
+				if (fence >= 0) { if (text.slice(at).trim()) out(text.slice(at)); rest = rest.slice(fence + 3); code = true; continue; }
+				rest = text.slice(at);
+				if (final && rest.trim()) { out(rest); rest = ''; }
+				return;
+			}
+		};
+		return { add: (t) => { rest += t; cut(false); }, end: () => cut(true) };
+	};
+	const read = async (response) => {
+		const mine = run;
+		const cutter = sentences((s) => {
+			if (!on || mine !== run) return;
+			for (let t = s.trim(); t; t = t.slice(900)) speak(t.slice(0, 900));
+		});
+		const reader = response.body.getReader(), decoder = new TextDecoder();
+		let lines = '';
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				lines += decoder.decode(value, { stream: true });
+				const parts = lines.split('\n');
+				lines = parts.pop();
+				for (const l of parts) {
+					if (!l.startsWith('data: {')) continue;
+					try { const t = JSON.parse(l.slice(6)).choices?.[0]?.delta?.content; if (t) cutter.add(t); } catch {}
+				}
+			}
+			cutter.end();
+		} catch { /* the answer was stopped: say nothing more of it */ }
+	};
+	// The page's own requests go through unchanged; answers in a conversation (not the ones for chat titles) are read along.
+	const pageFetch = window.fetch;
+	window.fetch = async function (input, init) {
+		const p = pageFetch.apply(this, arguments);
+		let mine = false;
+		try {
+			const url = new URL(input instanceof Request ? input.url : input, location.href);
+			mine = on && init?.method === 'POST' && url.origin === location.origin && url.pathname.endsWith('/v1/chat/completions')
+				&& new Headers(init.headers).has('X-Conversation-Id');
+		} catch {}
+		if (!mine) return p;
+		const r = await p;
+		try { if (r.ok && r.body && (r.headers.get('content-type') || '').includes('event-stream')) read(r.clone()); } catch {}
+		return r;
+	};
+
+	// ---- speaking
+	const wav = async (blob) => {            // whatever the browser records -> 16 kHz, mono, 16 bit
+		const sound = await audio().decodeAudioData(await blob.arrayBuffer());
+		const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(sound.duration * 16000)), 16000);
+		const src = off.createBufferSource();
+		src.buffer = sound; src.connect(off.destination); src.start();
+		const pcm = (await off.startRendering()).getChannelData(0);
+		const v = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+		const text = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+		text(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); text(8, 'WAVEfmt ');
+		v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+		v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+		text(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+		pcm.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+		return v.buffer;
+	};
+	const send = async (text) => {
+		const box = document.querySelector('form .cm-content[contenteditable=true]');
+		const form = box?.closest('form');
+		if (!box) throw new Error('message box not found; heard: ' + text);
+		const had = box.textContent.trim() && !box.querySelector('.cm-placeholder');
+		box.focus();
+		if (had) getSelection().selectAllChildren(box), getSelection().collapseToEnd();
+		document.execCommand('insertText', false, (had ? ' ' : '') + text);
+		for (let i = 0; i < 20; i++) {
+			await new Promise((r) => setTimeout(r, 50));
+			const button = form.querySelector('button[type=submit]:not(:disabled)');
+			if (button) { button.click(); box.blur(); return; }
+		}
+		say('The text is in the message box; it could not be sent yet.');
+	};
+	const release = () => { clearTimeout(limit); stream?.getTracks().forEach((t) => t.stop()); stream = null; };
+	const record = async () => {
+		quiet(); audio(); say('');
+		if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return say('This browser cannot record.');
+		show('writing');
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+		} catch (e) {
+			show('idle');
+			return say(e.name === 'NotAllowedError' ? 'The browser does not allow the microphone for this page.' : 'No microphone: ' + e.message);
+		}
+		if (!on) { release(); return show('idle'); }
+		const chunks = [];
+		recorder = new MediaRecorder(stream);
+		recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+		recorder.onstop = async () => {
+			release();
+			if (!on) return show('idle');
+			show('writing');
+			try {
+				const { text } = await post('stt', await wav(new Blob(chunks, { type: recorder.mimeType })), 'audio/wav');
+				if (!on) return;
+				if (text) await send(text); else say('Nothing understood.');
+			} catch (e) {
+				say('Speech: ' + e.message);
+			} finally {
+				if (state === 'writing') show('idle');
+			}
+		};
+		recorder.start();
+		show('recording');
+		limit = setTimeout(() => recorder.state === 'recording' && recorder.stop(), MAX_MS);
+	};
+	mic.addEventListener('click', () => {
+		if (state === 'recording') { audio(); recorder.stop(); }
+		else if (state === 'speaking') { audio(); quiet(); }
+		else if (state === 'idle') record();
+	});
+
+	const set = (value) => {
+		on = value;
+		toggle.setAttribute('aria-pressed', on); toggle.textContent = on ? 'Speech: on' : 'Speech: off';
+		mic.hidden = !on;
+		if (!on) { quiet(); say(''); if (recorder?.state === 'recording') recorder.stop(); }
+		try { localStorage.setItem(KEY, on ? '1' : '0'); } catch {}
+	};
+	toggle.addEventListener('click', () => { set(!on); if (on) audio(); });
+	show('idle');
+	let was = null;
+	try { was = localStorage.getItem(KEY); } catch {}
+	set(was === '1');
+})();
+</script>

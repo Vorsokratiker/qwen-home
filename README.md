@@ -247,6 +247,14 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
   starts `web-adduser.service`, which runs `/usr/local/libexec/web-adduser` as root (install both units in `/etc/systemd/system`, enable the
   `.path` unit). It checks name, email and display name, adds the user to Authelia's user file (Authelia needs
   `authentication_backend.file.watch: true`, so nobody is logged out) and the memory mapping. In Signal, /adduser stays the QR code.
+- `speech-tool` + `qwen-speech.service`: speech mode for the chat page, German only (`SPEECH=yes` in `server.conf`; off by default).
+  "Speech: on" at the top of the page shows a microphone: tap, speak, tap again. [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+  (small, 8-bit) writes it down on the server, the page sends it as your question, and [Piper](https://github.com/OHF-Voice/piper1-gpl) (voice
+  Thorsten) reads the answer aloud sentence by sentence, without code blocks and thinking. No cloud service is involved; recordings are
+  deleted at once and nothing is logged. Measured on 2 vCPUs (Skylake): a 2 s question takes 3 s, 7 s take 7 s, 18 s take 18 s, a spoken
+  sentence 0.4 s; 270 MB of memory, 760 MB while writing down. Whisper always works on 30 s of sound (15 s of computing); `speech-tool`
+  shortens this window to the recording. AVX-512 instead of AVX2 made only 1 to 4 % difference with the 8-bit and 5-bit models.
+- Swap: `SWAP_MB=1024` in `server.conf` makes a swap file when the server has none, so that a memory peak does not end a program.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first

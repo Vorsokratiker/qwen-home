@@ -26,7 +26,7 @@ fi
 : "${TAILNET_DOMAIN:=tailnet.internal}" "${ADMIN_LOGIN:=}" "${ADMIN_EMAIL:=}" "${ADMIN_DISPLAY_NAME:=$ADMIN_LOGIN}"
 : "${LOGIN_TITLE:=Model login}" "${SMTP_ADDRESS:=}" "${SMTP_USER:=}" "${SMTP_SENDER:=}" "${SIGNAL_ADMIN:=}" "${BACKUP_READER:=}"
 : "${HEADSCALE_VERSION:=0.29.8}" "${AUTHELIA_VERSION:=4.39.28}" "${SIGNAL_CLI_VERSION:=0.14.11}" "${PUBLIC_IPV4:=}" "${PUBLIC_IPV6:=}"
-: "${FIREWALL:=yes}"
+: "${FIREWALL:=yes}" "${SPEECH:=no}" "${SWAP_MB:=0}"
 
 die() { echo "Stopped: $*" >&2; exit 1; }
 dom='^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$'; name='^[a-z][a-z0-9-]{0,30}$'
@@ -38,6 +38,9 @@ for v in OWNER LAPTOP_NAME SERVER_NAME; do [[ ${!v} =~ $name ]] || die "$v in $C
 [ -z "$PORTAL_DOMAIN" ] || [[ $ADMIN_LOGIN =~ ^[a-z][a-z0-9._-]{1,31}$ ]] || die "ADMIN_LOGIN in $CONF: small letters, digits, . _ -"
 [ -z "$SMTP_ADDRESS" ] || [ -n "$SMTP_USER" ] || die "SMTP_ADDRESS is set but SMTP_USER is empty."
 [[ $FIREWALL =~ ^(yes|no)$ ]] || die "FIREWALL in $CONF: yes or no."
+[[ $SPEECH =~ ^(yes|no)$ ]] || die "SPEECH in $CONF: yes or no."
+[ -n "$PORTAL_DOMAIN" ] || SPEECH=no
+[[ $SWAP_MB =~ ^[0-9]{1,5}$ ]] || die "SWAP_MB in $CONF: a number of megabytes, 0 for none."
 ARCH=$(dpkg --print-architecture); case $ARCH in amd64|arm64) ;; *) die "only amd64 and arm64 are supported, not $ARCH." ;; esac
 
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -109,6 +112,7 @@ step "Packages"
 pkgs="caddy python3 python3-yaml python3-pil python3-icalendar python3-recurring-ical-events python3-cryptography poppler-utils
       tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng qrencode age curl ca-certificates openssl"
 [ "$FIREWALL" = no ] || pkgs="$pkgs ufw"
+[ "$SPEECH" = no ] || pkgs="$pkgs g++ cmake python3-venv"
 missing=$(for p in $pkgs; do dpkg -s "$p" >/dev/null 2>&1 || echo "$p"; done)
 java_ok() { command -v java >/dev/null && [ "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/.*java.specification.version = //p')" -ge 21 ] 2>/dev/null; }
 java_ok || missing="$missing $(apt-cache show openjdk-25-jre-headless >/dev/null 2>&1 && echo openjdk-25-jre-headless || echo openjdk-21-jre-headless)"
@@ -117,6 +121,18 @@ if [ -n "$missing" ]; then
   if $CHECK; then echo "would install: $missing"; WOULD=1
   else apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y -q $missing; fi
 else echo "all there"; fi
+
+if [ "$SWAP_MB" -gt 0 ] && [ -z "$(swapon --show --noheadings)" ]; then
+  if [ -e /swapfile ]; then note "/swapfile exists but is not in use; it was left alone and no swap was set up."
+  elif $CHECK; then echo "would make a swap file of $SWAP_MB MB (/swapfile)"; WOULD=1
+  elif [ "$(df --output=avail -m / | tail -1)" -lt $((SWAP_MB + 2048)) ]; then note "Not enough free disk space for a swap file of $SWAP_MB MB."
+  else
+    (umask 077; dd if=/dev/zero of=/swapfile bs=1M count="$SWAP_MB" status=none); mkswap -q /swapfile; swapon /swapfile
+    grep -qE '^/swapfile\s' /etc/fstab || { mkdir -p "$BK/etc"; cp -a /etc/fstab "$BK/etc/fstab"; printf '/swapfile none swap sw 0 0\n' >> /etc/fstab; }
+    echo 'vm.swappiness = 10' > "$W/swap.conf"; put "$W/swap.conf" /etc/sysctl.d/60-qwen-swap.conf 644 root root
+    sysctl -q -p /etc/sysctl.d/60-qwen-swap.conf; echo "swap file: $SWAP_MB MB"
+  fi
+fi
 
 # fetch URL FILE [SHA256-LIST-URL]: download and, where the project publishes checksums, check it
 fetch() {
@@ -197,6 +213,45 @@ done
 if [ -n "$PORTAL_DOMAIN" ]; then
   printf '[Service]\nEnvironment=MEMORY_TOOL_ORIGINS=https://%s MEMORY_TOOL_HOST=%s\n' "$PORTAL_DOMAIN" "$PORTAL_DOMAIN" > "$W/origin.conf"
   put "$W/origin.conf" /etc/systemd/system/qwen-memory-web.service.d/origin.conf 644 root root daemon-reload qwen-memory-web
+fi
+
+# ---------------------------------------------------------------------------------------------------------------------------
+step "Speech for the chat page"
+SP=/opt/qwen-speech; WHISPER_VERSION=1.9.6; PIPER="piper-tts==1.9.2 onnxruntime==1.32.0"
+if [ "$SPEECH" = no ]; then echo "off (SPEECH=no)"
+else
+  dir $SP 755 root root
+  if [ "$(cat $SP/whisper.version 2>/dev/null)" != "$WHISPER_VERSION" ]; then
+    if $CHECK; then echo "would build whisper.cpp $WHISPER_VERSION for this processor"; WOULD=1
+    else
+      echo "building whisper.cpp $WHISPER_VERSION for this processor (some minutes) ..."
+      fetch "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v$WHISPER_VERSION.tar.gz" "$W/whisper.tar.gz"
+      mkdir "$W/whisper"; tar -C "$W/whisper" --strip-components=1 -xzf "$W/whisper.tar.gz"
+      # GGML_NATIVE: uses the SIMD instructions this processor has; after moving to another one delete whisper.version
+      { cmake -S "$W/whisper" -B "$W/whisper/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DGGML_OPENMP=OFF \
+          -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF \
+        && nice cmake --build "$W/whisper/build" --target whisper-cli -j2; } >"$W/whisper.log" 2>&1 \
+        || { tail -5 "$W/whisper.log"; die "whisper.cpp could not be built."; }
+      install -m 755 "$W/whisper/build/bin/whisper-cli" $SP/whisper-cli; echo "$WHISPER_VERSION" > $SP/whisper.version
+    fi
+  fi
+  if [ "$(cat $SP/piper.version 2>/dev/null)" != "$PIPER" ]; then
+    if $CHECK; then echo "would install $PIPER in $SP/venv"; WOULD=1
+    else
+      python3 -m venv $SP/venv; $SP/venv/bin/pip install -q --only-binary :all: $PIPER || die "Piper could not be installed."
+      echo "$PIPER" > $SP/piper.version; CHANGED+="qwen-speech "
+    fi
+  fi
+  while read -r sum url; do
+    f=$SP/${url##*/}; [ -e "$f" ] && continue
+    if $CHECK; then echo "would download $f"; WOULD=1; continue; fi
+    fetch "$url" "$W/model"; [ "$(sha256sum "$W/model" | cut -d' ' -f1)" = "$sum" ] || die "checksum does not match: $url"
+    install -m 644 "$W/model" "$f"; echo "wrote $f"
+  done < "$T/speech-models.txt"
+  put "$Q/speech-tool" /usr/local/libexec/speech-tool 755 root root qwen-speech
+  put "$Q/qwen-speech.service" /etc/systemd/system/qwen-speech.service 644 root root daemon-reload qwen-speech
+  printf '[Service]\nEnvironment=SPEECH_TOOL_ORIGINS=https://%s\n' "$PORTAL_DOMAIN" > "$W/speech-origin.conf"
+  put "$W/speech-origin.conf" /etc/systemd/system/qwen-speech.service.d/origin.conf 644 root root daemon-reload qwen-speech
 fi
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -290,6 +345,9 @@ print(yaml.safe_dump(u, sort_keys=False), end="")' > "$W/users.yml"
   site=/etc/caddy/sites/model-page.caddy; [ -e $site.off ] && [ ! -e $site ] && site=$site.off
   put "$W/model-page.caddy" $site 640 root caddy caddy
   for f in index.html button.html service-worker.js; do put "$T/model-page/$f" /etc/caddy/model-page/$f 644 root root caddy; done
+  # the speech button only where speech is on; index.html always includes the file
+  if [ "$SPEECH" = yes ]; then cp "$T/model-page/speech.html" "$W/speech.html"; else : > "$W/speech.html"; fi
+  put "$W/speech.html" /etc/caddy/model-page/speech.html 644 root root caddy
   for f in portal.html portal-extra.html setup.html; do put "$T/model-page/$f" /etc/caddy/model-page/$f 640 root caddy caddy; done
 fi
 
@@ -365,7 +423,9 @@ on() { systemctl enable -q "$@"; }
 on caddy headscale tailscaled qwen-memory-web web-adduser.path qwen-signal-remote
 [ -s /etc/qwen-memory-backup.pub ] && on qwen-memory-backup.timer
 if [ -n "$PORTAL_DOMAIN" ] && [ -e /etc/caddy/sites/model-page.caddy ]; then on authelia; fi
-for u in caddy headscale authelia qwen-memory-web qwen-signal-remote qwen-memory-backup web-adduser; do
+if [ "$SPEECH" = yes ]; then on qwen-speech
+elif systemctl is-enabled -q qwen-speech 2>/dev/null; then systemctl disable -q --now qwen-speech; echo "speech is off"; fi
+for u in caddy headscale authelia qwen-memory-web qwen-speech qwen-signal-remote qwen-memory-backup web-adduser; do
   [[ $CHANGED == *" $u "* ]] || { systemctl is-enabled -q $u 2>/dev/null && ! systemctl is-active -q $u && [[ $u != web-adduser && $u != qwen-memory-backup ]] && systemctl start $u; continue; }
   case $u in
     caddy) systemctl is-active -q caddy && systemctl reload caddy || systemctl restart caddy ;;

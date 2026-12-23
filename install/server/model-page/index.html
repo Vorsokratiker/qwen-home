@@ -1,5 +1,5 @@
 {{- $page := httpInclude "/__page" -}}
 {{- $setup := include "setup.html" -}}
-{{- $add := include "button.html" -}}
+{{- $add := print (include "button.html") (include "speech.html") -}}
 {{- $page = replace "</head>" (print $setup "</head>") $page -}}
 {{- replace "</body>" (print $add "</body>") $page -}}

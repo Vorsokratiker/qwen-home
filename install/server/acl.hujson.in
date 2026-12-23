@@ -1,0 +1,20 @@
+// Who may reach what inside the tailnet. Without this file every device could reach every port of every other.
+// Written by install-server.sh; the addresses come from Headscale.
+{
+  "hosts": {
+    // the laptop that runs the model server (tailscale serve, port 8080)
+    "@LAPTOP_NAME@": "@LAPTOP_IP@/32",
+    "@LAPTOP_NAME@-v6": "@LAPTOP_IP6@/128",
+    // this server (Caddy with the login portal)
+    "@SERVER_NAME@": "@SERVER_IP@/32",
+    "@SERVER_NAME@-v6": "@SERVER_IP6@/128",
+  },
+  "acls": [
+    // every device in the tailnet: only the model server on the laptop
+    { "action": "accept", "src": ["*"], "dst": ["@LAPTOP_NAME@:8080", "@LAPTOP_NAME@-v6:8080"] },
+    // only this server: the web search tool of the chat page
+    { "action": "accept", "src": ["@SERVER_NAME@", "@SERVER_NAME@-v6"], "dst": ["@LAPTOP_NAME@:8090", "@LAPTOP_NAME@-v6:8090"] },
+    // the laptop may reach the owner's own devices on any port (for example SSH to a Raspberry Pi)
+    { "action": "accept", "src": ["@LAPTOP_NAME@", "@LAPTOP_NAME@-v6"], "dst": ["@OWNER@@:*"] },
+  ],
+}

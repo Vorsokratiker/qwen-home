@@ -1,0 +1,10 @@
+# Fetch the encrypted memory backups (qwen-memory-pull). User= is the login with the SSH key and the private age key: change it.
+[Unit]
+Description=Fetch the encrypted backups of the Signal bridge's memory
+ConditionPathExists=/etc/qwen-memory-pull.conf
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+User=user
+ExecStart=/usr/local/bin/qwen-memory-pull

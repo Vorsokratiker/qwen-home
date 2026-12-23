@@ -1,0 +1,10 @@
+[Unit]
+Description=Fetch the encrypted memory backups every hour while this computer is on
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

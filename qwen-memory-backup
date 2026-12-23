@@ -1,0 +1,28 @@
+#!/bin/bash
+# qwen-memory-backup: encrypted copy of the Signal bridge's memories (per person memory.db and the originals) into /var/backups/qwen-memory.
+# Runs on the computer with the bridge (qwen-memory-backup.timer, every 6 hours). Encrypted with age for the public key in
+# /etc/qwen-memory-backup.pub; the private key is not on this computer, so the copies are safe wherever they end up.
+# A new copy only when the memory changed; keeps the last KEEP (14). qwen-memory-pull on the laptop fetches them.
+set -euo pipefail
+SRC=${QWEN_MEMORY:-/var/lib/signal-bridge/.local/share/qwen-signal/users}   # one folder per Signal ID
+OUT=${OUT:-/var/backups/qwen-memory}; KEEP=${KEEP:-14}; PUB=${PUB:-/etc/qwen-memory-backup.pub}; READER=${READER:-}
+compgen -G "$SRC/*/memory/memory.db" >/dev/null || { echo "No memory yet, nothing to back up."; exit 0; }
+umask 077; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/users" "$OUT"
+# the database through SQLite's own backup: consistent even while the bridge writes
+for m in "$SRC"/*/memory; do
+  [ -f "$m/memory.db" ] || continue
+  to=$T/users/$(basename "$(dirname "$m")")/memory; mkdir -p "$to"
+  python3 -c 'import sqlite3, sys; s = sqlite3.connect(sys.argv[1]); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' \
+    "$m/memory.db" "$to/memory.db"
+  if [ -d "$m/files" ]; then cp -a "$m/files" "$to/"; fi
+done
+sum=$(cd "$T" && python3 -c 'import glob, sqlite3; [print(f, *sqlite3.connect(f).iterdump(), sep="\n") for f in sorted(glob.glob("users/*/memory/memory.db"))]' | sha256sum | cut -c1-16)
+sum="$sum $(cd "$T" && find users -type f ! -name memory.db -printf '%P %s\n' | sort | sha256sum | cut -c1-16)"
+if [ -f "$OUT/last.sum" ] && [ "$(cat "$OUT/last.sum")" = "$sum" ]; then echo "Memory unchanged, no new copy."; exit 0; fi
+f="$OUT/memory-$(date +%Y%m%d-%H%M).tar.age"
+tar -C "$T" -cf - users | age -R "$PUB" -o "$f.part"
+mv "$f.part" "$f"; echo "$sum" > "$OUT/last.sum"
+if [ -n "$READER" ]; then chgrp "$READER" "$OUT" "$OUT"/memory-*.tar.age; chmod 750 "$OUT"; chmod 640 "$OUT"/memory-*.tar.age; fi
+ls -1t "$OUT"/memory-*.tar.age | tail -n +$((KEEP + 1)) | xargs -r rm -f --
+echo "Saved $(basename "$f") ($(du -h "$f" | cut -f1)), $(ls "$OUT"/memory-*.tar.age | wc -l) copies kept."

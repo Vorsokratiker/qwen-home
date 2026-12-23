@@ -1,0 +1,91 @@
+#!/usr/bin/python3 -I
+"""Creates logins for the model's chat page in Authelia's user file; run as root by web-adduser.path / web-adduser.service.
+
+memory-tool (running without privileges) asks for a login by writing <id>.json into /var/lib/qwen-web-adduser/requests:
+{"name": ..., "displayname": ..., "email": ...}. This program checks every field, adds the user with a random password
+nobody knows (the person sets their own with "reset password" on the login page; Authelia mails them a code), gives the
+login its own empty memory (a new ID in /etc/qwen-memory-web.conf), writes <id>.json with the outcome into
+/var/lib/qwen-web-adduser/results and deletes the request. Authelia must read its user file with watch: true, so that
+nobody is logged out. Only memory-tool's administrator check decides who may ask; see memory-tool.
+"""
+import json, os, re, subprocess, sys, tempfile, time, uuid
+import yaml
+
+SPOOL = "/var/lib/qwen-web-adduser"
+USERS = os.environ.get("AUTHELIA_USERS", "/etc/authelia/users_database.yml")
+MAP = os.environ.get("MEMORY_TOOL_USERS", "/etc/qwen-memory-web.conf")
+NAME = re.compile(r"[a-z][a-z0-9._-]{1,31}")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}")
+
+
+def write_like(path, text):
+    """Replace path with text atomically, keeping its owner and mode."""
+    st = os.stat(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".new-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chown(tmp, st.st_uid, st.st_gid)
+    os.chmod(tmp, st.st_mode & 0o7777)
+    os.replace(tmp, path)
+
+
+def add(req):
+    name = str(req.get("name") or "").strip().lower()
+    email = str(req.get("email") or "").strip()
+    display = " ".join(str(req.get("displayname") or name).split())[:60]
+    if not NAME.fullmatch(name):
+        return False, "the login name must be 2-32 characters: small letters, digits, . _ - and start with a letter"
+    if not EMAIL.fullmatch(email) or len(email) > 254:
+        return False, "that is not a valid email address"
+    if not display or any(c in display for c in "<>\"'`{}\\"):
+        return False, "the display name must not contain < > \" ' ` { } \\"
+    with open(USERS, encoding="utf-8") as f:
+        db = yaml.safe_load(f) or {}
+    users = db.setdefault("users", {}) or {}
+    db["users"] = users
+    if name in users:
+        return False, "the login name %s exists already" % name
+    if any(str((u or {}).get("email", "")).lower() == email.lower() for u in users.values()):
+        return False, "a login with this email address exists already"
+    out = subprocess.run(["authelia", "crypto", "hash", "generate", "argon2", "--random"],
+                         capture_output=True, text=True, timeout=60, check=True).stdout
+    digest = next(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("Digest:"))
+    users[name] = {"disabled": False, "displayname": display, "password": digest, "email": email, "groups": []}
+    write_like(USERS, yaml.safe_dump(db, sort_keys=False, allow_unicode=True))
+    with open(MAP, encoding="utf-8") as f:
+        mapping = f.read()
+    if not re.search(r"(?m)^\s*%s\s*=" % re.escape(name), mapping):
+        write_like(MAP, mapping.rstrip("\n") + "\n%s = %s\n" % (name, uuid.uuid4()))
+    return True, "created %s (%s, %s)" % (name, display, email)
+
+
+def main():
+    req_dir, res_dir = os.path.join(SPOOL, "requests"), os.path.join(SPOOL, "results")
+    for entry in os.listdir(res_dir):            # outcomes nobody fetched
+        if time.time() - os.path.getmtime(os.path.join(res_dir, entry)) > 600:
+            os.unlink(os.path.join(res_dir, entry))
+    for entry in sorted(os.listdir(req_dir)):
+        path = os.path.join(req_dir, entry)
+        rid = entry[:-5]
+        if entry.endswith(".part"):              # still being written; memory-tool renames it in a moment
+            continue
+        if not entry.endswith(".json") or not re.fullmatch(r"[0-9a-f]{32}", rid) or not os.path.isfile(path):
+            os.unlink(path) if os.path.isfile(path) else None
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                req = json.loads(f.read(4096))
+            ok, msg = add(req if isinstance(req, dict) else {})
+        except Exception as e:
+            ok, msg = False, "the login could not be created (%s)" % type(e).__name__
+        os.unlink(path)
+        print(("OK " if ok else "refused ") + msg, flush=True)
+        res = os.path.join(res_dir, rid + ".json")
+        with open(res, "w", encoding="utf-8") as f:
+            json.dump({"ok": ok, "message": msg}, f)
+        os.chmod(res, 0o640)
+        os.chown(res, 0, os.stat(res_dir).st_gid)
+
+
+if __name__ == "__main__":
+    main()

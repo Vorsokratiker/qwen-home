@@ -1,0 +1,30 @@
+# The Signal bridge on an always-on computer (small server, Raspberry Pi) instead of the model's laptop: it costs the laptop no memory
+# and answers "not running right now" while the model is off. Link it once with signal-link.
+[Unit]
+Description=Signal Note to Self bridge to the Qwen server on the laptop
+Wants=network-online.target
+After=network-online.target tailscaled.service
+ConditionPathExistsGlob=/var/lib/signal-bridge/.local/share/signal-cli/data/*
+
+[Service]
+User=signal-bridge
+Environment=HOME=/var/lib/signal-bridge JAVA_OPTS=-Xmx256m
+EnvironmentFile=/etc/qwen-signal.conf
+ExecStart=/usr/local/libexec/signal-bridge
+Restart=always
+RestartSec=20
+UMask=0077
+MemoryMax=900M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/signal-bridge
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

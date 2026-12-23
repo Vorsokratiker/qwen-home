@@ -1,0 +1,24 @@
+#!/bin/bash
+# qwen-memory-pull: fetch the encrypted memory backups from the bridge's computer (see qwen-memory-backup) to this one.
+# Settings in /etc/qwen-memory-pull.conf: FROM=user@host (an SSH login with a key), DEST (~/backups/qwen-memory), KEEP (90).
+# qwen-memory-pull restore [FILE] [FOLDER]: decrypt a copy (the newest by default) with the private key
+# ~/.config/qwen-memory/backup-key.txt into FOLDER (~/qwen-memory-restore) and check the database.
+set -euo pipefail
+[ -r /etc/qwen-memory-pull.conf ] && . /etc/qwen-memory-pull.conf
+DEST=${DEST:-$HOME/backups/qwen-memory}; KEEP=${KEEP:-90}; KEY=${KEY:-$HOME/.config/qwen-memory/backup-key.txt}
+if [ "${1:-}" = restore ]; then
+  f=${2:-$(ls -1t "$DEST"/memory-*.tar.age | head -1)}; to=${3:-$HOME/qwen-memory-restore}
+  [ -e "$to" ] && { echo "$to exists; give another folder."; exit 1; }
+  mkdir -p -m 700 "$to"; age -d -i "$KEY" "$f" | tar -x -C "$to"
+  # users/SIGNAL-ID/memory; copies from before 2026-12-21 have a single memory folder
+  find "$to" -name memory.db | sort | while IFS= read -r db; do
+    python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); print(sys.argv[2] + ":", d.execute("PRAGMA integrity_check").fetchone()[0], "-", d.execute("SELECT count(*) FROM entries").fetchone()[0], "entries")' "$db" "$(dirname "${db#"$to"/}")"
+  done
+  echo "Restored $(basename "$f") into $to (to put a memory back: stop the bridge, copy the folder to its place, owner signal-bridge)."
+  exit 0
+fi
+[ -n "${FROM:-}" ] || { echo "FROM is not set in /etc/qwen-memory-pull.conf"; exit 1; }
+mkdir -p -m 700 "$DEST"
+rsync -a --timeout=60 -e "ssh -o BatchMode=yes -o ConnectTimeout=15" --include='memory-*.tar.age' --exclude='*' "$FROM:/var/backups/qwen-memory/" "$DEST/"
+ls -1t "$DEST"/memory-*.tar.age 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f --
+echo "$(ls "$DEST"/memory-*.tar.age 2>/dev/null | wc -l) copies in $DEST"

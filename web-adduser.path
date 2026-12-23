@@ -1,0 +1,10 @@
+# Starts web-adduser.service when memory-tool asks for a new chat page login (see /usr/local/libexec/web-adduser).
+# Spool: /var/lib/qwen-web-adduser/requests (signal-bridge:signal-bridge 700, root reads it), results (root:signal-bridge 750).
+[Unit]
+Description=New logins for the model's chat page
+
+[Path]
+DirectoryNotEmpty=/var/lib/qwen-web-adduser/requests
+
+[Install]
+WantedBy=paths.target

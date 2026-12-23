@@ -1,0 +1,44 @@
+<script>
+// Once per browser and tool: add the tools to the chat page's settings and turn MCP on. Who turns one off later keeps it off.
+(() => {
+	const KEY = 'LlamaUi.config';
+	const tools = [
+		{ done: 'gate.search-tool', id: 'web-search', displayName: 'Web search', path: '/search-tool' },
+		{ done: 'gate.memory-tool', id: 'memory', displayName: 'Memory and calendar', path: '/memory-tool' },
+	];
+	try {
+		const todo = tools.filter((t) => !localStorage.getItem(t.done));
+		if (!todo.length) return;
+		const config = JSON.parse(localStorage.getItem(KEY) || '{}');
+		let servers = config.mcpServers || [];
+		if (typeof servers === 'string') servers = JSON.parse(servers);
+		for (const t of todo) {
+			const url = location.origin + t.path;
+			if (!servers.some((s) => s.url === url)) servers.push({ id: t.id, displayName: t.displayName, url, enabled: true });
+		}
+		config.mcpServers = JSON.stringify(servers);
+		config.enableMcp = true;
+		localStorage.setItem(KEY, JSON.stringify(config));
+		for (const t of todo) localStorage.setItem(t.done, '1');
+	} catch (e) {
+		console.warn('tool setup', e);
+	}
+})();
+// The model's name now comes from IDENTITY in /etc/qwen-server.conf on the laptop (the chat template adds it, unseen).
+// Remove the system message this page used to set, but only where it is still exactly our text.
+(() => {
+	const KEY = 'LlamaUi.config', DONE = 'gate.system-message';
+	try {
+		const ours = localStorage.getItem(DONE);
+		if (ours === null) return;
+		const config = JSON.parse(localStorage.getItem(KEY) || '{}');
+		if ((config.systemMessage || '') === ours) {
+			config.systemMessage = '';
+			localStorage.setItem(KEY, JSON.stringify(config));
+		}
+		localStorage.removeItem(DONE);
+	} catch (e) {
+		console.warn('system message cleanup', e);
+	}
+})();
+</script>

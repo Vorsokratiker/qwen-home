@@ -1,0 +1,16 @@
+# Encrypted backup of the Signal bridge's memory (qwen-memory-backup). Settings: /etc/qwen-memory-backup.conf
+# (READER= the user that may read the copies, e.g. for qwen-memory-pull; KEEP=, OUT=, QWEN_MEMORY=).
+[Unit]
+Description=Encrypted backup of the Signal bridge's memory
+ConditionPathExists=/etc/qwen-memory-backup.pub
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/qwen-memory-backup.conf
+ExecStart=/usr/local/sbin/qwen-memory-backup
+Nice=10
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups
+ProtectHome=yes
+NoNewPrivileges=yes

@@ -1,0 +1,5 @@
+#!/bin/bash
+# signal-cli with the ARM Linux build of Signal's native library (the official package has none for this machine).
+D=${SIGNAL_CLI_DIR:-$HOME/signal}   # signal-cli-0.14.11/ and native/libsignal_jni.so
+export JAVA_OPTS="-Djava.library.path=$D/native ${JAVA_OPTS:-}"
+exec "$D/signal-cli-0.14.11/bin/signal-cli" "$@"

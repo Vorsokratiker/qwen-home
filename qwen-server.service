@@ -1,0 +1,21 @@
+[Unit]
+Description=Qwen4 model server (llama-server on 127.0.0.1:8080)
+# Machine-specific additions (memory limit, driver units, when to start) go into a drop-in:
+# /etc/systemd/system/qwen-server.service.d/*.conf
+After=network.target
+Wants=qwen-lid-lock.service qwen-search.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+User=user
+EnvironmentFile=-/etc/qwen-server.conf
+ExecStart=/usr/local/libexec/qwen-server
+MemorySwapMax=0
+OOMScoreAdjust=900
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

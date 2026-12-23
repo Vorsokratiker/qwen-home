@@ -1,0 +1,143 @@
+@PORTAL_DOMAIN@ {
+	encode gzip
+
+	# the login portal: its pages (not api, static, locales) get a "Zum Chat" button (files in /etc/caddy/model-page);
+	# the Authelia page is fetched through /__portal below. Inline styles are allowed for the button, scripts stay self.
+	@portalpage {
+		method GET
+		path /authelia /authelia/*
+		not path /authelia/api/* /authelia/static/* /authelia/locales/* /authelia/*.*
+		not header X-Gate-Inner *
+	}
+	handle @portalpage {
+		route {
+			request_header X-Gate-Inner "@GATE_INNER@"
+			rewrite * /portal.html
+			root * /etc/caddy/model-page
+			header Cache-Control no-store
+			header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+			header X-Content-Type-Options nosniff
+			templates
+			file_server
+		}
+	}
+	@plainportal {
+		path /__portal/*
+		header X-Gate-Inner "@GATE_INNER@"
+	}
+	handle @plainportal {
+		uri strip_prefix /__portal
+		reverse_proxy 127.0.0.1:9091 {
+			header_up -X-Gate-Inner
+			# the inner request has no TLS; without this Authelia writes <base href="http://...">, which the browser
+			# refuses, and pages in subfolders (password reset link) stay empty
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	# the rest of the login portal
+	@portal path /authelia /authelia/*
+	handle @portal {
+		reverse_proxy 127.0.0.1:9091
+	}
+
+	# never let a web user save, restore or erase the model server's conversation cache
+	@slots path /slots /slots/*
+	handle @slots {
+		respond "not available" 403
+	}
+
+	# web search tool (MCP) for the chat page, on the laptop, same login
+	@search path /search-tool
+	handle @search {
+		forward_auth 127.0.0.1:9091 {
+			uri /authelia/api/authz/forward-auth
+		}
+		reverse_proxy @LAPTOP_IP@:8090 {
+			header_up -Cookie
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+				# search-tool closes connections without saying so; a reused one gives a 503
+				keepalive off
+			}
+		}
+	}
+
+	# memory and calendar of the Signal bridge (memory-tool on this server), same login; the logged-in name goes along
+	# in Remote-User, and a Remote-User sent by the browser itself is removed first
+	@memory path /memory-tool /memory-tool/*
+	handle @memory {
+		route {
+			request_header -Remote-User
+			forward_auth 127.0.0.1:9091 {
+				uri /authelia/api/authz/forward-auth
+				copy_headers Remote-User
+			}
+			reverse_proxy 127.0.0.1:8095 {
+				header_up -Cookie
+			}
+		}
+	}
+
+	# the chat page with a log-out button (files in /etc/caddy/model-page); everything else comes unchanged from the laptop
+	@page path / /index.html /service-worker.js
+	handle @page {
+		route {
+			forward_auth 127.0.0.1:9091 {
+				uri /authelia/api/authz/forward-auth
+			}
+			# only the include below knows this value; it is never sent to the browser
+			request_header X-Gate-Inner "@GATE_INNER@"
+			rewrite / /index.html
+			root * /etc/caddy/model-page
+			header Cache-Control no-cache
+			templates {
+				mime text/html text/javascript application/javascript
+			}
+			file_server
+		}
+	}
+	@plain {
+		path /__page /__worker
+		header X-Gate-Inner "@GATE_INNER@"
+	}
+	handle @plain {
+		rewrite /__page /
+		rewrite /__worker /service-worker.js
+		reverse_proxy @LAPTOP_IP@:8080 {
+			# the model server only sends gzip; without this header Caddy unpacks it
+			header_up -Accept-Encoding
+			header_up -Cookie
+			header_up -X-Gate-Inner
+			transport http {
+				dial_timeout 5s
+			}
+		}
+	}
+
+	handle {
+		forward_auth 127.0.0.1:9091 {
+			uri /authelia/api/authz/forward-auth
+			copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+		}
+		reverse_proxy @LAPTOP_IP@:8080 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 30m
+			}
+		}
+	}
+
+	handle_errors {
+		@down expression {http.error.status_code} in [500, 502, 503, 504]
+		respond @down "The model is not running at the moment (the laptop is off or not in model mode)." 503
+	}
+	log {
+		output file /var/log/caddy/model.log {
+			roll_size 10MiB
+			roll_keep 3
+		}
+	}
+}

@@ -1,0 +1,46 @@
+# Login portal in front of the model chat page (Caddy forwards every request here first). Written by install-server.sh.
+# Users: /etc/authelia/users_database.yml. A user changes their own password in the portal (Settings).
+theme: auto
+server:
+  address: tcp://127.0.0.1:9091/authelia
+  endpoints:
+    authz:
+      forward-auth:
+        implementation: ForwardAuth
+log:
+  level: info
+identity_validation:
+  reset_password:
+    jwt_secret: @JWT_SECRET@
+authentication_backend:
+  password_change:
+    disable: false
+  password_reset:
+    disable: false
+  file:
+    path: /etc/authelia/users_database.yml
+    watch: true
+    password:
+      algorithm: argon2
+access_control:
+  default_policy: two_factor
+session:
+  secret: @SESSION_SECRET@
+  cookies:
+    - domain: @PORTAL_DOMAIN@
+      authelia_url: https://@PORTAL_DOMAIN@/authelia
+      default_redirection_url: https://@PORTAL_DOMAIN@/
+      inactivity: 12h
+      expiration: 7d
+regulation:
+  max_retries: 3
+  find_time: 2m
+  ban_time: 15m
+storage:
+  encryption_key: @STORAGE_KEY@
+  local:
+    path: /var/lib/authelia/db.sqlite3
+notifier:
+@NOTIFIER@
+totp:
+  issuer: @LOGIN_TITLE@

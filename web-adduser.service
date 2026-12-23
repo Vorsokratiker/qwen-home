@@ -1,0 +1,14 @@
+[Unit]
+Description=Create requested logins for the model's chat page
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/web-adduser
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc /var/lib/qwen-web-adduser
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes

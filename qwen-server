@@ -1,0 +1,40 @@
+#!/bin/bash
+# qwen-server: a Qwen4 model with llama.cpp's llama-server as a system service (qwen-server.service), port 8080 on this machine only.
+# Settings from /etc/qwen-server.conf: MODEL (the .gguf file, first part of a split model), LLAMA_SERVER (llama-server in PATH),
+# CTX (32768), SLOTS (1), CKPT (4), NGL (99), FA (auto), QWEN_STATE_DIR (~/.cache/qwen-local).
+# Host profile: every /etc/qwen-server.d/*.sh is read first. It sets what only this machine needs: the llama.cpp build
+# (LLAMA_SERVER), driver variables (export ...), defaults such as MODEL or FA, and HOST_ARGS (more llama-server options).
+# Settings in qwen-server.conf win over the profile's defaults.
+# MMPROJ: the model's vision file (mmproj-*.gguf); empty = the model reads only text. IMAGE_TOKENS (768): larger pictures are
+# scaled down to this many tokens (about 0.8 megapixels).
+# DRY (0.8): repetition breaker; 0 = off. Deep in a long conversation the model fell into a word loop
+# ("proportional proportional ..." for 2500 characters). The breaker lets a sequence repeat for 8 tokens within the
+# last 512 and then pushes the model off it; line breaks, colons, quotes and asterisks end a sequence.
+# THINK_BUDGET (3000): most tokens the model may think before it has to answer; -1 = no limit. Without a limit a hard
+# task used up the whole answer length (max_tokens) on thinking and the client showed no answer at all.
+ulimit -c 0
+HOST_ARGS=
+for f in /etc/qwen-server.d/*.sh; do [ -r "$f" ] && . "$f"; done
+L=${LLAMA_SERVER:-$(command -v llama-server)}
+[ -x "$L" ] || { echo "No llama-server: set LLAMA_SERVER in /etc/qwen-server.conf or in a host profile."; exit 1; }
+M=${MODEL:?set MODEL in /etc/qwen-server.conf (the model .gguf file)}
+S=${QWEN_STATE_DIR:-$HOME/.cache/qwen-local}   # saved model states, shared with qwen-local
+mkdir -p -m 700 "$S"
+# The model's own chat template stops with an error when a request turns thinking off while reasoning_effort is set
+# (Qwen Code does that for /compress). In this copy "thinking off" wins. TEMPLATE= (empty) uses the model's own.
+T=${TEMPLATE-/usr/local/share/qwen-server/qwen4-template.jinja}
+[ -n "$T" ] && [ -r "$T" ] && set -- --chat-template-file "$T" || set --
+if [ -n "$MMPROJ" ] && [ -r "$MMPROJ" ]; then
+  set -- "$@" --mmproj "$MMPROJ" --image-max-tokens "${IMAGE_TOKENS:-768}"
+elif [ -n "$MMPROJ" ]; then echo "Vision file $MMPROJ not found, starting without vision."; fi
+# SLOTS (1): conversations kept at the same time. With 2 or more they share the CTX tokens (--kv-unified) and a request
+# goes to the slot holding the longest matching beginning, so people taking turns are not read again.
+# IDENTITY: which model this is; the template adds it to every request (chat page, Signal, Qwen Code) as a system message
+[ -n "$IDENTITY" ] && set -- "$@" --chat-template-kwargs "$(python3 -c 'import json,sys; print(json.dumps({"identity": sys.argv[1]}))' "$IDENTITY")"
+NP=${SLOTS:-1}; [ "$NP" -gt 1 ] && set -- "$@" --kv-unified
+# shellcheck disable=SC2086  # HOST_ARGS: several options
+exec "$L" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np "$NP" -cram 0 \
+  --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa "${FA:-auto}" --lazy-mode on $HOST_ARGS --jinja --slot-save-path "$S" "$@" \
+  --dry-multiplier "${DRY:-0.8}" --dry-base 1.75 --dry-allowed-length 8 --dry-penalty-last-n 512 \
+  --reasoning-budget "${THINK_BUDGET:-3000}" \
+  --reasoning-budget-message "${THINK_BUDGET_MESSAGE:-The thinking budget is used up. I stop thinking here and give the answer or make the tool call now.}"

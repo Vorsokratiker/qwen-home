@@ -1,0 +1,37 @@
+# Settings for install-server.sh. Copy to /etc/qwen-install/server.conf (root only) and fill in. No passwords go in here:
+# the script makes its own secrets (in /etc/qwen-install/secrets) and asks for the first password.
+
+# Public names of this server; both must point to its address (DNS A/AAAA record, e.g. a free DuckDNS name).
+HEADSCALE_DOMAIN=tailnet.example.org      # Headscale, the control server of the private network
+PORTAL_DOMAIN=chat.example.org            # login and chat page; empty = no chat page (Signal only)
+
+# Names inside the private network
+OWNER=me                    # Headscale user of your own devices (add-device makes keys for it)
+LAPTOP_NAME=laptop          # tailnet name of the computer with the model
+SERVER_NAME=gate            # tailnet name of this server
+TAILNET_DOMAIN=tailnet.internal   # MagicDNS suffix (laptop.tailnet.internal)
+
+# First login of the chat page (only used while /etc/authelia/users_database.yml does not exist yet)
+ADMIN_LOGIN=me
+ADMIN_EMAIL=me@example.org
+ADMIN_DISPLAY_NAME="Me"
+LOGIN_TITLE="Model login"   # shown in the authenticator app and the e-mails
+
+# E-mail for password resets (optional; empty = Authelia writes them to /var/lib/authelia/notification.txt).
+# The password goes into /etc/authelia/smtp_password (owner authelia, mode 600), never in here.
+SMTP_ADDRESS=               # e.g. submission://smtp.example.org:587
+SMTP_USER=
+SMTP_SENDER=                # e.g. "Model login <me@example.org>"
+
+# Signal bridge
+SIGNAL_ADMIN=               # your Signal ID (the bridge's /status shows it after linking); may add people
+BACKUP_READER=              # optional: group (e.g. your login on this server) that may read the encrypted memory backups
+
+# Versions of what is downloaded when missing (Ubuntu has no packages for these)
+HEADSCALE_VERSION=0.29.8
+AUTHELIA_VERSION=4.39.28
+SIGNAL_CLI_VERSION=0.14.11
+
+# This server's public addresses for Headscale's relay (DERP); found automatically when empty
+PUBLIC_IPV4=
+PUBLIC_IPV6=

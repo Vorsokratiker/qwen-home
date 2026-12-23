@@ -1,0 +1,38 @@
+{
+  "env": { "LLAMA_API_KEY": "local", "QWEN_USAGE_STATISTICS_ENABLED": "0", "QWEN_TELEMETRY_ENABLED": "0" },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "qwen4-35b-local",
+        "name": "Qwen4-35B on this laptop",
+        "envKey": "LLAMA_API_KEY",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "generationConfig": {
+          "timeout": 1800000,
+          "streamIdleTimeoutMs": 1800000,
+          "maxRetries": 0,
+          "contextWindowSize": 32768,
+          "modalities": { "image": true },
+          "samplingParams": { "temperature": 1.0, "top_p": 0.95, "top_k": 20, "max_tokens": 12000 },
+          "extra_body": { "chat_template_kwargs": { "reasoning_effort": "low" } }
+        }
+      }
+    ]
+  },
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "qwen4-35b-local", "skipNextSpeakerCheck": true },
+  "privacy": { "usageStatisticsEnabled": false },
+  "telemetry": { "enabled": false },
+  "general": { "enableAutoUpdate": false },
+  "tools": { "approvalMode": "default" },
+  "memory": { "enableManagedAutoMemory": false, "enableManagedAutoDream": false },
+  "ui": { "enableFollowupSuggestions": false },
+  "skills": { "listing": "names" },
+  "experimental": {
+    "emitToolUseSummaries": false,
+    "artifact": false,
+    "cron": false,
+    "generatedUi": false
+  },
+  "$version": 4
+}

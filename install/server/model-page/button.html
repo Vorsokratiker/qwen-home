@@ -1,0 +1,24 @@
+<a id="gate-logout" href="/authelia/logout" title="Log out of this page">Log out</a>
+<style>
+#gate-logout{position:fixed;top:14px;right:16px;z-index:40;padding:5px 12px;border-radius:999px;font:500 13px/1.4 system-ui,sans-serif;text-decoration:none;color:#444;background:#fffc;border:1px solid #8885}
+#gate-logout:hover,#gate-logout:focus-visible{color:#000;border-color:#888}
+.dark #gate-logout{color:#ccc;background:#222c}
+.dark #gate-logout:hover,.dark #gate-logout:focus-visible{color:#fff}
+</style>
+<script>
+// The browser keeps its own copy of this page. Without a valid login it would show but not work: go to the login instead.
+(() => {
+	let last = 0;
+	const check = async () => {
+		if (Date.now() - last < 10000) return;
+		last = Date.now();
+		try {
+			const r = await fetch('/authelia/api/state', { cache: 'no-store' });
+			if (r.ok && (await r.json()).data?.authentication_level === 0) location.replace('/authelia/');
+		} catch {}
+	};
+	check();
+	addEventListener('pageshow', check);
+	document.addEventListener('visibilitychange', () => document.hidden || check());
+})();
+</script>

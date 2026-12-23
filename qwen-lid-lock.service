@@ -1,0 +1,10 @@
+# qwen-lid-lock: while qwen-server.service runs, closing the lid does not put the laptop to sleep.
+# Started and stopped together with qwen-server.service; without it the lid works as usual.
+[Unit]
+Description=Keep the laptop awake with the lid closed while the Qwen server runs
+BindsTo=qwen-server.service
+After=qwen-server.service
+
+[Service]
+ExecStart=/usr/bin/systemd-inhibit --what=handle-lid-switch --who=qwen-server --why="The model server is running" --mode=block /usr/bin/sleep infinity
+Restart=on-failure

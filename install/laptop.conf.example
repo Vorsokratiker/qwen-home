@@ -1,0 +1,16 @@
+# Settings for install-laptop.sh. Copy to /etc/qwen-install/laptop.conf and fill in (the first run does both).
+
+MODEL_USER=                         # the login that runs the model server (owns the llama.cpp build and the models)
+HOST_PROFILE=                       # folder with this machine's additions (qwen-server.sh, qwen-server.service.d/, bin/); empty = none
+MODEL=                              # the model .gguf (first file of a split model); empty = the host profile's default
+MMPROJ=                             # the vision file (mmproj-*.gguf); empty = text only
+
+# Private network: your Headscale server (install-server.sh); empty = set it up yourself
+HEADSCALE_URL=https://tailnet.example.org
+LAPTOP_NAME=laptop                  # this computer's name in the network (LAPTOP_NAME in the server's settings)
+
+# Encrypted memory backups from the server: an SSH login there whose group may read them (BACKUP_READER); empty = none
+BACKUP_FROM=                        # e.g. me@tailnet.example.org
+
+# Which model this is, for every request (only written into /etc/qwen-server.conf while that has no IDENTITY yet)
+IDENTITY="You are Qwen4-35B-A3B (Ora version, compressed to 2.6 bits per weight), running on the user's own laptop. When asked who or which model you are, say exactly that. Never invent another name."

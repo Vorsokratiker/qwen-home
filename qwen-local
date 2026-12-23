@@ -1,0 +1,40 @@
+#!/bin/bash
+# qwen-local [qwen options]: start the local Qwen4 model on the GPU and Qwen Code in the current folder; the model stops on exit.
+# Needs about 13 GB of free memory: use it in text mode, not next to the full desktop.
+started= keep= daemon=
+QS=${QWEN_STATE_PY:-/usr/local/libexec/qwen-state}   # qwen-state.py
+# the model file and the server binary, as qwen-server will use them (for qwen-state: a new model or build starts a new state)
+eval "$(set -a; [ -r /etc/qwen-server.conf ] && . /etc/qwen-server.conf; for f in /etc/qwen-server.d/*.sh; do [ -r "$f" ] && . "$f"; done
+  printf 'export MODEL=%q LLAMA_SERVER=%q\n' "$MODEL" "${LLAMA_SERVER:-$(command -v llama-server)}")"
+export QWEN_STATE_DIR=${QWEN_STATE_DIR:-$HOME/.cache/qwen-local}   # the model state after Qwen Code's instructions, see qwen-state.py
+case " $* " in "  "|*" -i "*|*" --prompt-interactive"*|*" -c "*|*" --continue "*|*" -r "*|*" --resume "*) export QWEN_STATE_KIND=chat;; *) export QWEN_STATE_KIND=oneshot;; esac
+free=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+if ! curl -sf -m 2 http://127.0.0.1:8080/health >/dev/null; then
+  if [ "$free" -lt 13000 ] && [ -z "$FORCE" ]; then
+    echo "Only $free MB of memory free, the model needs about 13000. Start in text mode (see: text-mode) or set FORCE=1."; exit 1
+  fi
+  echo "Loading Qwen4-35B (about 15 seconds) ..."
+  mkdir -p -m 700 "$QWEN_STATE_DIR"
+  # the same server as qwen-server.service (its settings and host profile), in a scope of this login that stops with qwen-local;
+  # LOCAL_MEMORY_MAX (from the settings or the host profile) limits its memory
+  (umask 077; set -a; [ -r /etc/qwen-server.conf ] && . /etc/qwen-server.conf
+   for f in /etc/qwen-server.d/*.sh; do [ -r "$f" ] && . "$f"; done; set +a; export CTX=32768
+   systemctl --user reset-failed llama-gpu.scope 2>/dev/null
+   exec setsid systemd-run --user --scope -q -u llama-gpu ${LOCAL_MEMORY_MAX:+-p MemoryMax=$LOCAL_MEMORY_MAX -p MemorySwapMax=0} \
+     choom -n 900 -- /usr/local/libexec/qwen-server) > "$HOME/.local/share/qwen-local.log" 2>&1 &
+  started=1
+  for i in $(seq 90); do curl -sf -m 2 http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
+  curl -sf -m 2 http://127.0.0.1:8080/health >/dev/null || { echo "The model did not start, see ~/.local/share/qwen-local.log"; systemctl --user stop llama-gpu.scope 2>/dev/null; exit 1; }
+fi
+if [ -n "$started" ] && grep -q 'could find any OpenCL devices' "$HOME/.local/share/qwen-local.log"; then
+  echo "Warning: the GPU was not found, the model runs on the slow processor."
+fi
+# The system service (qwen-server.service, text mode) keeps its states in the same folder.
+[ -z "$started" ] && systemctl -q is-active qwen-server.service 2>/dev/null && daemon=1
+if [ -n "$started$daemon" ]; then
+  "$QS" load
+  "$QS" keep > /dev/null 2>&1 & keep=$!
+fi
+trap '[ -n "$keep" ] && kill $keep 2>/dev/null && wait $keep 2>/dev/null; [ -n "$started" ] && systemctl --user stop llama-gpu.scope 2>/dev/null' EXIT
+trap : INT
+qwen "$@"

@@ -1,0 +1,10 @@
+# Caddy owns ports 80 and 443 and obtains the certificates for both names (written by install-server.sh).
+#   @HEADSCALE_DOMAIN@   Headscale (control server of the tailnet), passed through unchanged
+#   @PORTAL_DOMAIN@  login-protected door to the model chat page on the laptop (reached through the tailnet)
+
+@HEADSCALE_DOMAIN@ {
+	reverse_proxy 127.0.0.1:8080
+}
+
+# the model page: switched with /usr/local/sbin/model-page on|off
+import /etc/caddy/sites/*.caddy

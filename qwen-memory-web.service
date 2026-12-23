@@ -1,0 +1,36 @@
+# The Signal bridge's memory and calendar for the model's chat page (memory-tool), on the computer that runs the bridge.
+# Reachable only through the web login: Caddy forwards /memory-tool with the logged-in user in Remote-User.
+# Who gets which memory: /etc/qwen-memory-web.conf (webname = Signal ID), root:signal-bridge 640.
+[Unit]
+Description=Memory and calendar tool for the model's chat page
+After=network-online.target
+
+[Service]
+User=signal-bridge
+Environment=HOME=/var/lib/signal-bridge MEMORY_TOOL_ORIGINS=https://example.org
+EnvironmentFile=-/etc/qwen-signal.conf
+ExecStart=/usr/local/libexec/memory-tool
+Restart=on-failure
+RestartSec=10
+UMask=0077
+MemoryMax=200M
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/signal-bridge/.local/share/qwen-signal /var/lib/qwen-web-adduser/requests
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

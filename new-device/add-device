@@ -1,0 +1,30 @@
+#!/bin/bash
+# Devices of the private network (Headscale):
+#   add-device                 one-time key for one of your own devices
+#   add-device new PERSON      one-time key for someone else's device (own user: the laptop cannot open it, it only reaches the model)
+#   add-device list            all devices
+#   add-device remove NAME     throw a device out
+set -euo pipefail
+OWNER=${OWNER:-me}            # the Headscale user your own devices belong to
+KEEP=" laptop gate "          # devices that "remove" must not touch: the computer with the model, the server itself
+users() { headscale users list -o json 2>/dev/null; }
+uid() { users | python3 -c 'import json,sys; print(next((u["id"] for u in json.load(sys.stdin) or [] if u.get("name")==sys.argv[1]),""))' "$1"; }
+case "${1:-new}" in
+  new)
+    P=${2:-$OWNER}; [[ $P =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "Please use a simple name: small letters, digits, hyphen."; exit 2; }
+    ID=$(uid "$P"); [ -n "$ID" ] || { headscale users create "$P" >/dev/null 2>&1; ID=$(uid "$P"); echo "New user: $P"; }
+    K=$(headscale preauthkeys create --user "$ID" --expiration 1h -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+    printf '\nOne-time key for a device of %s (works once, for one hour):\n\n%s\n\nPaste it when the install script asks for it. Do not send it through an open channel.\n' "$P" "$K" ;;
+  list)
+    headscale nodes list -o json 2>/dev/null | python3 -c '
+import json,sys
+for n in json.load(sys.stdin) or []:
+    print("%-20s %-16s user %-15s %s" % (n.get("given_name") or n.get("name"), (n.get("ip_addresses") or ["?"])[0], (n.get("user") or {}).get("name","?"), "online" if n.get("online") else "offline"))' ;;
+  remove)
+    N=${2:?which device? see: add-device list}
+    case "$KEEP" in *" $N "*) echo "$N is needed for the model itself and is not removed here."; exit 2 ;; esac
+    ID=$(headscale nodes list -o json 2>/dev/null | python3 -c 'import json,sys; print(next((n["id"] for n in json.load(sys.stdin) or [] if (n.get("given_name") or n.get("name"))==sys.argv[1]),""))' "$N")
+    [ -n "$ID" ] || { echo "No device named $N. See: add-device list"; exit 1; }
+    headscale nodes delete -i "$ID" --force >/dev/null 2>&1 && echo "Removed: $N" ;;
+  *) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

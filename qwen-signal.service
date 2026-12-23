@@ -1,0 +1,19 @@
+# qwen-signal: the model in Signal's "Note to Self" chat (signal-bridge + signal-cli).
+# Started and stopped with qwen-server.service. Needs signal-cli linked to the Signal account first:
+#   /usr/local/libexec/signal-cli link -n "laptop model"     (shows the code to scan with the phone)
+[Unit]
+Description=Signal Note to Self bridge to the Qwen server
+BindsTo=qwen-server.service
+Wants=network-online.target
+After=qwen-server.service network-online.target
+ConditionPathExistsGlob=/home/user/.local/share/signal-cli/data/*
+
+[Service]
+User=user
+# signal-cli checks the account once at the start and goes on without it if the network is not up yet (after a boot): wait for Signal's server
+ExecStartPre=/usr/bin/bash -c 'until timeout 5 bash -c "exec 3<>/dev/tcp/chat.signal.org/443" 2>/dev/null; do sleep 3; done'
+TimeoutStartSec=infinity
+ExecStart=/usr/local/libexec/signal-bridge
+Restart=on-failure
+RestartSec=20
+UMask=0077

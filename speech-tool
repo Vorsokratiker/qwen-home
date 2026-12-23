@@ -23,6 +23,8 @@ MAX_S = 60
 MAX_CHARS = 1000
 QUIET = 60          # loudest tenth of a second below this level (of 32767) = nothing was said; Whisper invents text then
 
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"      # Piper's ONNX Runtime reports usage to Microsoft otherwise (the unit blocks it too)
+
 stt_lock, tts_lock = threading.Lock(), threading.Lock()
 voice = None
 

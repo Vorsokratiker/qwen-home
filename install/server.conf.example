@@ -27,6 +27,9 @@ SMTP_SENDER=                # e.g. "Model login <me@example.org>"
 SIGNAL_ADMIN=               # your Signal ID (the bridge's /status shows it after linking); may add people
 BACKUP_READER=              # optional: group (e.g. your login on this server) that may read the encrypted memory backups
 
+# Firewall (ufw): yes = let in only SSH, the web ports and the private network; rules of your own stay. no = leave it alone
+FIREWALL=yes
+
 # Versions of what is downloaded when missing (Ubuntu has no packages for these)
 HEADSCALE_VERSION=0.29.8
 AUTHELIA_VERSION=4.39.28

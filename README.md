@@ -86,7 +86,10 @@ internet, and it keeps working when the laptop moves to another network.
 Two scripts set everything up and keep it up to date; the sections below describe the parts.
 
 - `install/install-server.sh` on the always-on server (Ubuntu 24.04 or newer): Headscale, Caddy, the login portal with the chat
-  page, the Signal bridge, the memory and calendar tool, chat page logins and the encrypted memory backup.
+  page, the Signal bridge, the memory and calendar tool, chat page logins and the encrypted memory backup. It also switches on a
+  firewall (ufw) that lets in only SSH, 80 and 443, 3478/udp and 41641/udp (Headscale, Tailscale) and the private network. Rules of your
+  own stay, and when another program on the server is open to the outside it names it instead of cutting it off. `FIREWALL=no` in
+  the settings leaves the firewall alone. A firewall of your hosting provider needs the same ports.
 - `install/install-laptop.sh` on the model computer (Fedora or Ubuntu, with llama.cpp built and a Qwen4 model downloaded):
   `qwen-server`, the chat template, the web search tool, the lid lock, `qwen-local`, joining the network and fetching the memory
   backups. `HOST_PROFILE=` names a folder with what only this machine needs (see "Host profile").

@@ -26,6 +26,7 @@ fi
 : "${TAILNET_DOMAIN:=tailnet.internal}" "${ADMIN_LOGIN:=}" "${ADMIN_EMAIL:=}" "${ADMIN_DISPLAY_NAME:=$ADMIN_LOGIN}"
 : "${LOGIN_TITLE:=Model login}" "${SMTP_ADDRESS:=}" "${SMTP_USER:=}" "${SMTP_SENDER:=}" "${SIGNAL_ADMIN:=}" "${BACKUP_READER:=}"
 : "${HEADSCALE_VERSION:=0.29.8}" "${AUTHELIA_VERSION:=4.39.28}" "${SIGNAL_CLI_VERSION:=0.14.11}" "${PUBLIC_IPV4:=}" "${PUBLIC_IPV6:=}"
+: "${FIREWALL:=yes}"
 
 die() { echo "Stopped: $*" >&2; exit 1; }
 dom='^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$'; name='^[a-z][a-z0-9-]{0,30}$'
@@ -36,6 +37,7 @@ for v in OWNER LAPTOP_NAME SERVER_NAME; do [[ ${!v} =~ $name ]] || die "$v in $C
 [[ $TAILNET_DOMAIN =~ $dom ]] || die "TAILNET_DOMAIN in $CONF is not a domain name."
 [ -z "$PORTAL_DOMAIN" ] || [[ $ADMIN_LOGIN =~ ^[a-z][a-z0-9._-]{1,31}$ ]] || die "ADMIN_LOGIN in $CONF: small letters, digits, . _ -"
 [ -z "$SMTP_ADDRESS" ] || [ -n "$SMTP_USER" ] || die "SMTP_ADDRESS is set but SMTP_USER is empty."
+[[ $FIREWALL =~ ^(yes|no)$ ]] || die "FIREWALL in $CONF: yes or no."
 ARCH=$(dpkg --print-architecture); case $ARCH in amd64|arm64) ;; *) die "only amd64 and arm64 are supported, not $ARCH." ;; esac
 
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -106,6 +108,7 @@ print(d or "")' "$1" "$2" 2>/dev/null || true; }
 step "Packages"
 pkgs="caddy python3 python3-yaml python3-pil python3-icalendar python3-recurring-ical-events python3-cryptography poppler-utils
       tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng qrencode age curl ca-certificates openssl"
+[ "$FIREWALL" = no ] || pkgs="$pkgs ufw"
 missing=$(for p in $pkgs; do dpkg -s "$p" >/dev/null 2>&1 || echo "$p"; done)
 java_ok() { command -v java >/dev/null && [ "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/.*java.specification.version = //p')" -ge 21 ] 2>/dev/null; }
 java_ok || missing="$missing $(apt-cache show openjdk-25-jre-headless >/dev/null 2>&1 && echo openjdk-25-jre-headless || echo openjdk-21-jre-headless)"
@@ -293,6 +296,44 @@ fi
 step "Caddy"
 render "$T/Caddyfile.in" "$W/Caddyfile"
 put "$W/Caddyfile" /etc/caddy/Caddyfile 640 root caddy caddy
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Firewall (ufw): incoming only what this server offers. Rules of your own stay; nothing is ever removed here.
+ssh_ports() {   # where SSH really listens, so that switching the firewall on cannot lock you out
+  { ss -Htlnp 2>/dev/null | awk '/"sshd"/ { sub(/.*:/, "", $4); print $4 }'
+    sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'
+    set -- ${SSH_CONNECTION:-}; echo "${4:-}"; } | grep -E '^[0-9]+$' | sort -un || true
+}
+other_ports() {   # ports open to the outside that belong to none of our programs and have no rule: "PORT/PROTO (program)"
+  ss -Htulnp 2>/dev/null | awk '$5 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/ && $5 !~ /%(lo|tailscale)/ && !/"(sshd|caddy|headscale|authelia|tailscaled)"/ {
+    p = $5; sub(/.*:/, "", p); if ($1 == "udp" && (p == 68 || p == 546)) next      # DHCP client
+    n = $0; if (!sub(/.*users:\(\("/, "", n)) n = "?"; sub(/".*/, "", n); print p "/" $1 " (" n ")" }' | sort -u |
+  while read -r p n; do has_rule "$p" || has_rule "${p%/*}" || echo "$p $n"; done
+}
+has_rule() { grep -qE "^ufw allow $1( |\$)" <<<"$rules"; }
+allow() {   # allow "RULE" "COMMENT"
+  has_rule "$1" && return 0
+  if $CHECK; then echo "would allow $1 ($2)"; WOULD=1; else ufw allow $1 comment "$2" >/dev/null; echo "allowed $1 ($2)"; fi
+}
+step "Firewall"
+if [ "$FIREWALL" = no ]; then echo "FIREWALL=no: left alone"
+elif ! command -v ufw >/dev/null; then echo "would set up ufw"; WOULD=1       # (check mode before the package exists)
+else
+  rules=$(ufw show added 2>/dev/null || true); ssh=$(ssh_ports)
+  for p in ${ssh:-22}; do allow "$p/tcp" SSH; done
+  allow 80/tcp "Caddy HTTP, certificates"; allow 443/tcp "Caddy HTTPS"; allow 443/udp "Caddy HTTP/3"
+  allow 3478/udp "Headscale STUN"; allow 41641/udp "Tailscale direct"
+  allow "in on tailscale0" "tailnet, limited by the Headscale ACL"
+  if LC_ALL=C ufw status | grep -q '^Status: active'; then echo "on"
+  else
+    other=$(other_ports)
+    if [ -n "$other" ]; then
+      echo "not switched on, see the end"
+      note "The firewall is off: it would cut off $(paste -sd, <<<"$other" | sed 's/,/, /g'). Allow what should stay open (ufw allow PORT/tcp) or stop it, then run this again. FIREWALL=no in $CONF leaves the firewall alone."
+    elif $CHECK; then echo "would switch the firewall on"; WOULD=1
+    else ufw --force enable >/dev/null; echo "switched on (off again: ufw disable, and FIREWALL=no in $CONF)"; fi
+  fi
+fi
 
 # ---------------------------------------------------------------------------------------------------------------------------
 if [ ! -e /etc/qwen-signal.conf ]; then

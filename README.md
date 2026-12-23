@@ -15,6 +15,72 @@ machine (Qwen4-35B-A3B at 2.6 bits per weight, about 23 tokens/s). Its host prof
 `files/qwen-host-g15` in [m3-air-fedora-asahi](https://github.com/Vorsokratiker/m3-air-fedora-asahi); any computer that runs
 llama-server with enough memory works the same way.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph you["Phone, PC, other devices"]
+    sig["Signal app"]
+    web["Browser"]
+    qc["Qwen Code"]
+  end
+  sigsrv["Signal servers"]
+  subgraph server["Always-on server, public IP"]
+    caddy["Caddy (HTTPS)"]
+    auth["Authelia: login + 2nd factor"]
+    bridge["signal-cli + signal-bridge"]
+    mem["memory-tool"]
+    db[("memory (SQLite)")]
+    hs["Headscale + relay"]
+  end
+  subgraph laptop["Model computer, behind CGNAT"]
+    llama["qwen-server: llama-server + Qwen4, port 8080"]
+    search["search-tool, port 8090"]
+    pull["qwen-memory-pull: backup copies"]
+  end
+  webnet["Web: search, pages"]
+  gcal["Google Calendar"]
+
+  sig <-->|"Note to Self"| sigsrv
+  bridge -->|"fetches and sends, outgoing only"| sigsrv
+  bridge -->|"prompt (tailnet)"| llama
+  bridge --> db
+  bridge --> gcal
+  bridge -->|"web search (tailnet)"| search
+  web -->|"HTTPS"| caddy
+  caddy -->|"every request: logged in?"| auth
+  caddy -->|"chat page and prompts (tailnet)"| llama
+  caddy -->|"/memory-tool"| mem
+  caddy -->|"/search-tool (tailnet)"| search
+  mem --> db
+  mem --> gcal
+  search --> webnet
+  qc -->|"prompt (tailnet)"| llama
+  pull -.->|"encrypted copies over SSH"| db
+  llama -.->|"joins the tailnet, outgoing"| hs
+```
+
+"Tailnet" is the private network (WireGuard through Tailscale, coordinated by your Headscale): every device connects
+outwards, and the relay on the server carries the traffic when two devices cannot reach each other directly.
+
+A question from Signal: you write in your "Note to Self" chat → Signal's servers → signal-cli on the server, which keeps an
+outgoing connection open → `signal-bridge` adds your conversation and asks the model on the laptop through the tailnet → the model
+may call tools (search your memory, read the calendar, search the web), which the bridge runs and hands back → the answer goes back
+into the same chat, starting with a robot face.
+
+A question from the chat page: the browser opens `https://your-name/` → Caddy asks Authelia whether you are logged in (password and
+second factor) → Caddy forwards the page and every prompt to the model on the laptop through the tailnet. The page itself calls the
+tools (`/memory-tool` on the server with your login name, `/search-tool` on the laptop) through the same door.
+
+### Works behind CGNAT
+
+Many internet connections (mobile, many fibre and cable lines) give the home no public IPv4 address of its own (carrier-grade NAT):
+nothing from outside can open a connection to it, and port forwarding is impossible. This setup needs none: the laptop, the Signal
+bridge and your devices only open connections outwards, and the one public door is the small server. With a public address of
+your own you could put Caddy and Authelia on the model computer instead, but the server still pays off: the Signal bridge and the
+memory stay reachable while the laptop is off or asleep ("not running right now"), the laptop itself is never exposed to the
+internet, and it keeps working when the laptop moves to another network.
+
 ## Install with the scripts
 
 Two scripts set everything up and keep it up to date; the sections below describe the parts.

@@ -9,6 +9,9 @@ MMPROJ=                             # the vision file (mmproj-*.gguf); empty = t
 HEADSCALE_URL=https://tailnet.example.org
 LAPTOP_NAME=laptop                  # this computer's name in the network (LAPTOP_NAME in the server's settings)
 
+# The chat page's public name (PORTAL_DOMAIN in the server's settings): search-tool answers the page only when it knows it.
+PORTAL_DOMAIN=                      # e.g. chat.example.org; empty = no chat page, or set SEARCH_TOOL_ORIGINS yourself
+
 # Encrypted memory backups from the server: an SSH login there whose group may read them (BACKUP_READER); empty = none
 BACKUP_FROM=                        # e.g. me@tailnet.example.org
 

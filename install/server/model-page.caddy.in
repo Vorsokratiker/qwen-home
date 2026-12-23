@@ -92,6 +92,8 @@
 			rewrite / /index.html
 			root * /etc/caddy/model-page
 			header Cache-Control no-cache
+			# an answer can contain an image from another site, and its address could carry private data: only our own
+			header Content-Security-Policy "img-src 'self' data: blob:"
 			templates {
 				mime text/html text/javascript application/javascript
 			}
@@ -119,9 +121,14 @@
 	handle {
 		forward_auth 127.0.0.1:9091 {
 			uri /authelia/api/authz/forward-auth
-			copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
 		}
 		reverse_proxy @LAPTOP_IP@:8080 {
+			# the model server needs neither the login cookie nor who is logged in
+			header_up -Cookie
+			header_up -Remote-User
+			header_up -Remote-Groups
+			header_up -Remote-Email
+			header_up -Remote-Name
 			flush_interval -1
 			transport http {
 				dial_timeout 5s

@@ -174,7 +174,8 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
     only when you ask for it ("mit Foto", "das Foto auch speichern", "keep the photo"); otherwise only the information from it is saved.
     Later questions ("what is my customer number at ...?") make the model search the memory first, and it can send a kept original
     back. The bridge confirms every saved entry itself ("Saved as entry 17: ..."); a picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
-    read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
+    read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one (the encrypted backup copies made
+    before still hold it until newer ones replace them: 14 on the server, 90 on the laptop). The database holds personal documents
     in clear text: keep that computer's disk safe.
   - The model's name: `IDENTITY="..."` in `/etc/qwen-server.conf` on the laptop (which model, whose laptop). The chat template adds
     it to every request, from the chat page, Signal and Qwen Code, so it stops inventing names. Change it after a model swap.
@@ -211,12 +212,16 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
     so a question from Signal pushes a Qwen Code conversation out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
   - Web search: while `qwen-search.service` (below) runs, the model can search and read pages for a question. Only the question and the
-    answer stay in the conversation, not the pages. `/status` in the chat shows whether the search is running.
+    answer stay in the conversation, not the pages. `/status` in the chat shows whether the search is running. `read_page` opens only
+    addresses from that question's search results or from your own messages: a web page can tell the model to fetch an address
+    with your data in it, and such an address is in neither. The model therefore has to search before it reads; a page could
+    still make it choose between a few listed results, which gives away very little.
 - `search-tool` + `qwen-search.service`: web search for the server's chat page, a small MCP server on `127.0.0.1:8090/search-tool` (about 20 MB,
   Python standard library only). Tools: `web_search` (DuckDuckGo, Bing if that fails) and `read_page`. It contacts public addresses only:
   private ranges, localhost, the tailnet and the machine's own IPv6 networks are refused, also after redirects. The unit blocks the private
   ranges a second time, hides `/home` and limits the memory. Queries are not logged. It has no login of its own: put it behind a reverse
-  proxy with one, on the same host name as the chat page, and set that origin in `SEARCH_TOOL_ORIGINS`.
+  proxy with one, on the same host name as the chat page, and set that origin in `SEARCH_TOOL_ORIGINS` (the laptop script writes a
+  drop-in for it from `PORTAL_DOMAIN=`); without it the chat page gets a 403.
   - Install `search-tool` as `/usr/local/libexec/search-tool` and the unit in `/etc/systemd/system`; `qwen-server.service` starts it.
   - In the chat page (once per browser): Settings, General, "Enable MCP"; then under MCP "Add New Server" with the address of `/search-tool`.
 - `memory-tool` + `qwen-memory-web.service`: the Signal bridge's memory and calendar for the chat page, an MCP server like `search-tool`
@@ -228,7 +233,9 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
   `Remote-User` sent by the browser and set it from the login, e.g. Caddy `forward_auth ... copy_headers Remote-User`);
   `/etc/qwen-memory-web.conf` (root:signal-bridge 640) maps login names to Signal IDs, `webname = <Signal ID>` per line. Logins not
   listed get nothing. Set the chat page's origin in `MEMORY_TOOL_ORIGINS` (drop-in). In the chat page add `/memory-tool` as a second
-  MCP server. Pictures attached in the chat page are not kept, only what the model writes.
+  MCP server. Pictures attached in the chat page are not kept, only what the model writes. The chat page shows no images from
+  other sites (Content-Security-Policy `img-src 'self' data: blob:` in Caddy): the address of such an image could carry your data
+  out. On the chat page `read_page` is not limited to known addresses as it is in Signal; the browser calls the tools there.
   The administrator's login (mapped to `SIGNAL_ADMIN`) also gets `add_user`: "add a user" in the chat page creates a chat page
   login (the person sets the password with "reset password" and then a second factor) with its own empty memory. memory-tool only
   drops a request into `/var/lib/qwen-web-adduser/requests` (signal-bridge 700; `results` root:signal-bridge 750); `web-adduser.path`

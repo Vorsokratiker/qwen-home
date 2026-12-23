@@ -28,11 +28,12 @@ if [ ! -r "$CONF" ]; then
 fi
 . "$CONF"
 : "${MODEL_USER:=${SUDO_USER:-}}" "${HEADSCALE_URL:=}" "${LAPTOP_NAME:=laptop}" "${BACKUP_FROM:=}" "${IDENTITY:=}"
-: "${HOST_PROFILE:=}" "${MODEL:=}" "${MMPROJ:=}"
+: "${HOST_PROFILE:=}" "${MODEL:=}" "${MMPROJ:=}" "${PORTAL_DOMAIN:=}"
 die() { echo "Stopped: $*" >&2; exit 1; }
 [ -n "$MODEL_USER" ] && id "$MODEL_USER" >/dev/null 2>&1 || die "MODEL_USER in $CONF is not a user of this computer."
 UHOME=$(getent passwd "$MODEL_USER" | cut -d: -f6); UGROUP=$(id -gn "$MODEL_USER")
 [ -z "$HOST_PROFILE" ] || [ -r "$HOST_PROFILE/qwen-server.sh" ] || die "HOST_PROFILE in $CONF: no qwen-server.sh in $HOST_PROFILE."
+[ -z "$PORTAL_DOMAIN" ] || [[ $PORTAL_DOMAIN =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]] || die "PORTAL_DOMAIN in $CONF is not a domain name."
 [[ $LAPTOP_NAME =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "LAPTOP_NAME in $CONF: small letters, digits and hyphens only."
 
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
@@ -87,6 +88,13 @@ put "$Q/qwen4-template.jinja" /usr/local/share/qwen-server/qwen4-template.jinja 
 put "$Q/search-tool" /usr/local/libexec/search-tool 755 root root qwen-search
 put "$(for_user "$Q/qwen-server.service")" /etc/systemd/system/qwen-server.service 644 root root daemon-reload model
 put "$Q/qwen-search.service" /etc/systemd/system/qwen-search.service 644 root root daemon-reload qwen-search
+# the browser sends the chat page's origin with every tool call; search-tool refuses origins it does not know (403)
+if [ -n "$PORTAL_DOMAIN" ]; then
+  printf '[Service]\nEnvironment=SEARCH_TOOL_ORIGINS=https://%s\n' "$PORTAL_DOMAIN" > "$W/origin.conf"
+  put "$W/origin.conf" /etc/systemd/system/qwen-search.service.d/origin.conf 644 root root daemon-reload qwen-search
+elif [ ! -e /etc/systemd/system/qwen-search.service.d/origin.conf ]; then
+  note "PORTAL_DOMAIN in $CONF is empty: the web search works in Signal, but the chat page gets a 403 from it."
+fi
 put "$Q/qwen-lid-lock.service" /etc/systemd/system/qwen-lid-lock.service 644 root root daemon-reload
 put "$Q/qwen-local" /usr/local/bin/qwen-local 755 root root
 put "$Q/qwen-state.py" /usr/local/libexec/qwen-state 755 root root

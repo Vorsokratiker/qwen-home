@@ -5,6 +5,7 @@
 # Shows a QR code: on the phone Settings, Linked devices, Link new device. The code is valid for a few minutes.
 export LC_ALL=C.UTF-8
 run() { sudo -u signal-bridge env HOME=/var/lib/signal-bridge /usr/local/libexec/signal-cli "$@"; }
+was=$(systemctl is-active qwen-signal-remote.service 2>/dev/null)
 sudo systemctl stop qwen-signal-remote.service
 cd / && run link -n "${1:-model bridge}" | while IFS= read -r line; do
   case $line in
@@ -15,5 +16,6 @@ done
 if [ "${PIPESTATUS[0]}" = 0 ]; then
   sudo systemctl enable --now qwen-signal-remote.service && echo "Linked. The bridge is running: write /status to yourself in Signal."
 else
+  [ "$was" = active ] && sudo systemctl start qwen-signal-remote.service   # the people already linked keep their bridge
   echo "Not linked. Run signal-link again for a new code."; exit 1
 fi

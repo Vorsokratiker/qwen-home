@@ -47,7 +47,8 @@ def signal_id(webname):
             for line in f:
                 name, _, uid = line.split("#")[0].partition("=")
                 if name.strip() and name.strip() == webname:
-                    return uid.strip().lower()
+                    uid = uid.strip().lower()      # a line that is not a Signal ID counts as not listed
+                    return uid if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", uid) else None
     except OSError:
         pass
     return None

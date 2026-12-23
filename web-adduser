@@ -60,7 +60,18 @@ def add(req):
 
 
 def main():
+    # web-adduser.path starts this again for as long as the folder is not empty: wait here for a file that is still
+    # being written, and remove one that was left half written (older than a minute)
+    for _ in range(90):
+        if not once():
+            break
+        time.sleep(1)
+
+
+def once():
+    """Handle the requests there are; True when one is still being written."""
     req_dir, res_dir = os.path.join(SPOOL, "requests"), os.path.join(SPOOL, "results")
+    writing = False
     for entry in os.listdir(res_dir):            # outcomes nobody fetched
         if time.time() - os.path.getmtime(os.path.join(res_dir, entry)) > 600:
             os.unlink(os.path.join(res_dir, entry))
@@ -68,6 +79,13 @@ def main():
         path = os.path.join(req_dir, entry)
         rid = entry[:-5]
         if entry.endswith(".part"):              # still being written; memory-tool renames it in a moment
+            try:
+                if time.time() - os.path.getmtime(path) > 60:
+                    os.unlink(path)
+                else:
+                    writing = True
+            except OSError:                      # renamed just now
+                writing = True
             continue
         if not entry.endswith(".json") or not re.fullmatch(r"[0-9a-f]{32}", rid) or not os.path.isfile(path):
             os.unlink(path) if os.path.isfile(path) else None
@@ -85,6 +103,7 @@ def main():
             json.dump({"ok": ok, "message": msg}, f)
         os.chmod(res, 0o640)
         os.chown(res, 0, os.stat(res_dir).st_gid)
+    return writing
 
 
 if __name__ == "__main__":

@@ -3,8 +3,8 @@
 # login portal (Authelia) with the chat page, the Signal bridge, its memory and calendar tool, logins from the chat page and the
 # encrypted memory backup. Ubuntu 24.04 or newer, amd64 or arm64, run as root from a copy of this repository:
 #
-#   sudo files/qwen-local/install/install-server.sh           install or update
-#   sudo files/qwen-local/install/install-server.sh --check   only show what would change; changes nothing
+#   sudo install/install-server.sh           install or update
+#   sudo install/install-server.sh --check   only show what would change; changes nothing
 #
 # Settings: /etc/qwen-install/server.conf (the first run copies server.conf.example there and stops). The script makes its own
 # secrets (/etc/qwen-install/secrets, root only) and takes over the ones of an existing setup. Running it again is the update:
@@ -156,7 +156,7 @@ if [ ! -x "$SC/bin/signal-cli" ]; then
   else
     fetch "https://github.com/AsamK/signal-cli/releases/download/v$SIGNAL_CLI_VERSION/signal-cli-$SIGNAL_CLI_VERSION.tar.gz" "$W/signal-cli.tar.gz"
     install -d -m 755 /opt/signal; tar -C /opt/signal -xzf "$W/signal-cli.tar.gz"; chown -R root:root "$SC"
-    [ "$ARCH" = amd64 ] || note "signal-cli ships Signal's native library for amd64 only. On $ARCH build libsignal_jni.so and add it like files/qwen-local/signal-cli-wrapper does."
+    [ "$ARCH" = amd64 ] || note "signal-cli ships Signal's native library for amd64 only. On $ARCH build libsignal_jni.so and add it like signal-cli-wrapper does."
   fi
 fi
 if [ "$(readlink /usr/local/libexec/signal-cli 2>/dev/null)" != "$SC/bin/signal-cli" ]; then
@@ -172,6 +172,8 @@ if ! getent passwd signal-bridge >/dev/null; then
 fi
 sb=signal-bridge; getent group signal-bridge >/dev/null || sb=root   # (check mode before the user exists)
 dir /var/lib/signal-bridge 700 "$sb" "$sb"
+# qwen-memory-web.service names the last one in ReadWritePaths: without it systemd cannot start the unit
+for d in .local .local/share .local/share/qwen-signal; do dir /var/lib/signal-bridge/$d 700 "$sb" "$sb"; done
 dir /etc/qwen-calendar.d 750 root "$sb"
 dir /var/lib/qwen-web-adduser 755 root root
 dir /var/lib/qwen-web-adduser/requests 700 "$sb" "$sb"

@@ -1,11 +1,16 @@
 #!/usr/bin/env -S python3 -I
-"""Speech for the model's chat page, German only, on the always-on server (qwen-speech.service). No cloud service is used.
+"""Speech for the model's chat page and the Signal bridge, German only, on the always-on server (qwen-speech.service). No cloud
+service is used.
 
   POST /speech-tool/stt   a WAV file (16 kHz, mono, 16 bit, at most 60 s)  ->  {"text": "..."}     whisper.cpp
-  POST /speech-tool/tts   {"text": "..."} (at most 1000 characters)        ->  a WAV file          Piper
+  POST /speech-tool/tts   {"text": "...", "voice": "thorsten" or "kerstin"} (at most 1000 characters)  ->  a WAV file   Piper
 
-whisper-cli runs once per recording, so its memory is free again afterwards; Piper's voice is loaded with the first
-sentence and stays. One recording and one sentence at a time. Like memory-tool it has no login of its own: Caddy asks
+and for signal-bridge on the same computer (Caddy does not pass these on, so they cannot be reached from outside):
+  POST /bridge/stt        a recording in any usual format (AAC, M4A, Ogg, MP3 ...)  ->  {"text": "..."}
+  POST /bridge/tts        as above, up to 4000 characters                           ->  an M4A file
+
+whisper-cli runs once per recording, so its memory is free again afterwards; a voice is loaded with its first sentence and
+stays. One recording and one sentence at a time. Like memory-tool it has no login of its own: for the page Caddy asks
 Authelia and passes the login name in Remote-User (and removes one the browser sends). Recordings are deleted right after
 reading them, and neither they nor any text is logged.
 """
@@ -17,16 +22,19 @@ PATH = "/speech-tool"
 ORIGINS = set(os.environ.get("SPEECH_TOOL_ORIGINS", "").split())
 WHISPER = os.environ.get("WHISPER_CLI", "/opt/qwen-speech/whisper-cli")
 MODEL = os.environ.get("WHISPER_MODEL", "/opt/qwen-speech/ggml-small-q8_0.bin")
-VOICE = os.environ.get("PIPER_VOICE", "/opt/qwen-speech/de_DE-thorsten-medium.onnx")
+VOICE_DIR = os.environ.get("PIPER_VOICES", "/opt/qwen-speech")
+VOICES = {"thorsten": "de_DE-thorsten-medium.onnx", "kerstin": "de_DE-kerstin-medium.onnx"}     # the first is the standard
 THREADS = int(os.environ.get("SPEECH_THREADS", "2"))
 MAX_S = 60
 MAX_CHARS = 1000
+BRIDGE_CHARS = 4000
+BRIDGE_BYTES = 10 << 20
 QUIET = 60          # loudest tenth of a second below this level (of 32767) = nothing was said; Whisper invents text then
 
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"      # Piper's ONNX Runtime reports usage to Microsoft otherwise (the unit blocks it too)
 
 stt_lock, tts_lock = threading.Lock(), threading.Lock()
-voice = None
+loaded = {}         # voice name -> PiperVoice
 
 
 class Refused(Exception):
@@ -98,26 +106,67 @@ def speakable(t):
     return t if re.search(r"\w", t) else ""
 
 
-def tts(text):
-    global voice
+def any_audio(body):
+    """A recording in whatever format the phone uses -> the WAV file that stt() takes."""
+    import av
+    pcm = bytearray()
+    try:
+        with av.open(io.BytesIO(body)) as c:
+            if not c.streams.audio:
+                raise Refused(400, "no sound in this file")
+            to = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            for frame in c.decode(c.streams.audio[0]):
+                for f in to.resample(frame):
+                    pcm += bytes(f.planes[0])[:f.samples * 2]
+                if len(pcm) > 2 * 16000 * MAX_S:
+                    raise Refused(413, "the recording is longer than %d seconds" % MAX_S)
+            for f in to.resample(None):
+                pcm += bytes(f.planes[0])[:f.samples * 2]
+    except av.error.FFmpegError:
+        raise Refused(400, "this sound format cannot be read")
+    pcm = pcm[:2 * 16000 * MAX_S]
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setframerate(16000), w.setnchannels(1), w.setsampwidth(2)
+        w.writeframes(bytes(pcm))
+    return out.getvalue()
+
+
+def m4a(wav):
+    """What Piper made as AAC in an M4A file, which phones play as a voice message."""
+    import av
+    out = io.BytesIO()
+    with av.open(io.BytesIO(wav)) as src, av.open(out, "w", format="ipod") as dst:
+        s = dst.add_stream("aac", rate=src.streams.audio[0].cctx.rate, layout="mono")
+        s.cctx.bit_rate = 48000
+        for frame in src.decode(audio=0):
+            frame.pts = None
+            dst.mux(s.encode(frame))
+        dst.mux(s.encode(None))
+    return out.getvalue()
+
+
+def tts(text, name):
     text = speakable(text)
     if not text:
         return b""
     if not tts_lock.acquire(timeout=60):
         raise Refused(503, "busy")
     try:
-        if voice is None:
+        if name not in loaded:
             import onnxruntime
             from piper_tts import PiperVoice
-            v = PiperVoice.load(VOICE)
+            path = os.path.join(VOICE_DIR, VOICES[name])
+            v = PiperVoice.load(path)
             o = onnxruntime.SessionOptions()
             o.intra_op_num_threads, o.inter_op_num_threads = THREADS, 1
+            o.enable_cpu_mem_arena = False      # about 150 MB less with two voices, same speed
             o.add_session_config_entry("session.intra_op.allow_spinning", "0")    # do not burn CPU time between sentences
-            v.session = onnxruntime.InferenceSession(VOICE, sess_options=o, providers=["CPUExecutionProvider"])
-            voice = v
+            v.session = onnxruntime.InferenceSession(path, sess_options=o, providers=["CPUExecutionProvider"])
+            loaded[name] = v
         out = io.BytesIO()
         with wave.open(out, "wb") as w:
-            voice.synthesize_wav(text, w)
+            loaded[name].synthesize_wav(text, w)
         return out.getvalue()
     finally:
         tts_lock.release()
@@ -149,38 +198,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send(code, {"error": text})
 
     def do_GET(self):
-        self.refuse(405 if self.path in (PATH + "/stt", PATH + "/tts") else 404, "not available")
+        self.refuse(405 if self.path in ROUTES else 404, "not available")
 
     do_DELETE = do_PUT = do_OPTIONS = do_GET
 
     def do_POST(self):
-        what = {PATH + "/stt": (stt, 44 + 2 * 16000 * MAX_S + 4096), PATH + "/tts": (tts, 16384)}.get(self.path)
+        what = ROUTES.get(self.path)
         size = self.headers.get("Content-Length", "")
         if not what:
             return self.refuse(404, "not available")
         # browsers name the page a POST comes from; another site must not use the login
-        if self.headers.get("Origin") not in ORIGINS or not (self.headers.get("Remote-User") or "").strip():
+        bridge = self.path.startswith("/bridge/")
+        if bridge and (self.headers.get("Origin") or self.headers.get("Remote-User")):      # a browser, not the bridge
+            return self.refuse(403, "not allowed")
+        if not bridge and (self.headers.get("Origin") not in ORIGINS or not (self.headers.get("Remote-User") or "").strip()):
             return self.refuse(403, "not allowed")
         if not size.isdigit() or int(size) > what[1]:
             return self.refuse(413, "too long")
         body = self.rfile.read(int(size))
         try:
             if what[0] is stt:
-                return self.send(200, stt(body))
+                return self.send(200, stt(any_audio(body) if bridge else body))
             try:
-                text = json.loads(body)["text"]
-            except (ValueError, KeyError, TypeError):
+                m = json.loads(body)
+                text, name = m["text"], m.get("voice") or next(iter(VOICES))
+            except (ValueError, KeyError, TypeError, AttributeError):
                 raise Refused(400, "invalid request")
-            if not isinstance(text, str) or len(text) > MAX_CHARS:
-                raise Refused(400, "text missing or longer than %d characters" % MAX_CHARS)
-            b = tts(text)
-            self.send(200 if b else 204, b, "audio/wav")
+            most = BRIDGE_CHARS if bridge else MAX_CHARS
+            if not isinstance(text, str) or len(text) > most or name not in VOICES:
+                raise Refused(400, "text missing or longer than %d characters, or an unknown voice" % most)
+            b = tts(text, name)
+            self.send(200 if b else 204, m4a(b) if b and bridge else b, "audio/mp4" if bridge else "audio/wav")
         except Refused as e:
             self.send(e.code, {"error": str(e)})
         except Exception as e:
             print("%s failed: %s" % (self.path, type(e).__name__), file=sys.stderr, flush=True)
             self.send(500, {"error": "failed"})
 
+
+ROUTES = {PATH + "/stt": (stt, 44 + 2 * 16000 * MAX_S + 4096), PATH + "/tts": (tts, 16384),
+          "/bridge/stt": (stt, BRIDGE_BYTES), "/bridge/tts": (tts, 65536)}
 
 if __name__ == "__main__":
     ThreadingHTTPServer.daemon_threads = True

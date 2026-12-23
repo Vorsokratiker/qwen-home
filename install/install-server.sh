@@ -217,7 +217,7 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------------------------
 step "Speech for the chat page"
-SP=/opt/qwen-speech; WHISPER_VERSION=1.9.6; PIPER="piper-tts==1.9.2 onnxruntime==1.32.0"
+SP=/opt/qwen-speech; WHISPER_VERSION=1.9.6; PIPER="piper-tts==1.9.2 onnxruntime==1.32.0 av==19.1.0"
 if [ "$SPEECH" = no ]; then echo "off (SPEECH=no)"
 else
   dir $SP 755 root root

@@ -1,26 +1,28 @@
-<button id="gate-speech" type="button" aria-pressed="false" title="Speech mode: ask by voice, answers are read aloud (German)">Speech: off</button>
+<div id="gate-speech-bar"><button id="gate-voice" type="button" hidden title="Change the voice"></button><button id="gate-speech" type="button" aria-pressed="false" title="Speech mode: ask by voice, answers are read aloud (German)">Speech: off</button></div>
 <button id="gate-mic" type="button" hidden aria-label="Speak"></button>
 <div id="gate-speech-note" role="status" hidden></div>
 <style>
-#gate-speech{position:fixed;top:14px;right:96px;z-index:40;padding:5px 12px;border-radius:999px;font:500 13px/1.4 system-ui,sans-serif;cursor:pointer;color:#444;background:#fffc;border:1px solid #8885}
-#gate-speech:hover,#gate-speech:focus-visible{color:#000;border-color:#888}
+#gate-speech-bar{position:fixed;top:14px;right:96px;z-index:40;display:flex;gap:6px}
+#gate-speech,#gate-voice{padding:5px 12px;border-radius:999px;font:500 13px/1.4 system-ui,sans-serif;cursor:pointer;color:#444;background:#fffc;border:1px solid #8885}
+#gate-speech:hover,#gate-speech:focus-visible,#gate-voice:hover,#gate-voice:focus-visible{color:#000;border-color:#888}
 #gate-speech[aria-pressed=true]{color:#fff;background:#2563eb;border-color:#2563eb}
-.dark #gate-speech:not([aria-pressed=true]){color:#ccc;background:#222c}
+.dark #gate-speech:not([aria-pressed=true]),.dark #gate-voice{color:#ccc;background:#222c}
 #gate-mic{position:fixed;right:20px;bottom:150px;z-index:40;width:64px;height:64px;border:0;border-radius:50%;font-size:26px;line-height:64px;padding:0;cursor:pointer;color:#fff;background:#2563eb;box-shadow:0 2px 10px #0006;touch-action:manipulation}
 #gate-mic[data-state=recording]{background:#dc2626}
 #gate-mic[data-state=writing]{background:#6b7280;cursor:progress}
 #gate-mic[data-state=speaking]{background:#059669}
 #gate-speech-note{position:fixed;right:20px;bottom:222px;z-index:40;max-width:min(320px,80vw);padding:6px 12px;border-radius:12px;font:13px/1.4 system-ui,sans-serif;color:#fff;background:#222e}
-@media (max-width:640px){#gate-speech{top:52px;right:16px}}
-#gate-mic[hidden],#gate-speech-note[hidden]{display:none}
+@media (max-width:640px){#gate-speech-bar{top:52px;right:16px}}
+#gate-mic[hidden],#gate-voice[hidden],#gate-speech-note[hidden]{display:none}
 </style>
 <script>
 // Speech mode (speech-tool on the server). Tap the microphone, speak, tap again: the text goes into the message box and is
 // sent; the answer is read aloud sentence by sentence while it is written. A tap while it speaks makes it quiet.
 (() => {
-	const KEY = 'gate.speech', MAX_MS = 58000;
+	const KEY = 'gate.speech', VOICE = 'gate.voice', VOICES = { thorsten: 'Thorsten', kerstin: 'Kerstin' }, MAX_MS = 58000;
 	const toggle = document.getElementById('gate-speech'), mic = document.getElementById('gate-mic');
-	const note = document.getElementById('gate-speech-note');
+	const note = document.getElementById('gate-speech-note'), voiceButton = document.getElementById('gate-voice');
+	let voice = 'thorsten';
 	const ICON = { idle: '🎤', recording: '⏹', writing: '…', speaking: '🔇' };
 	const LABEL = { idle: 'Speak', recording: 'Stop and send', writing: 'Writing it down', speaking: 'Stop reading aloud' };
 	let on = false, state = 'idle', ctx = null, recorder = null, stream = null, limit = 0, noteTimer = 0;
@@ -62,7 +64,7 @@
 		source.buffer = buffer; source.connect(ctx.destination); source.onended = done; source.start();
 	});
 	const fetchSound = async (text) => {
-		const wav = await post('tts', JSON.stringify({ text }), 'application/json');
+		const wav = await post('tts', JSON.stringify({ text, voice }), 'application/json');
 		return wav && audio().decodeAudioData(wav);
 	};
 	const speak = async (text) => {
@@ -227,14 +229,24 @@
 	const set = (value) => {
 		on = value;
 		toggle.setAttribute('aria-pressed', on); toggle.textContent = on ? 'Speech: on' : 'Speech: off';
-		mic.hidden = !on;
+		mic.hidden = voiceButton.hidden = !on;
 		if (!on) { quiet(); say(''); if (recorder?.state === 'recording') recorder.stop(); }
 		try { localStorage.setItem(KEY, on ? '1' : '0'); } catch {}
 	};
 	toggle.addEventListener('click', () => { set(!on); if (on) audio(); });
+	const setVoice = (v) => {
+		voice = v in VOICES ? v : 'thorsten';
+		voiceButton.textContent = 'Voice: ' + VOICES[voice];
+		try { localStorage.setItem(VOICE, voice); } catch {}
+	};
+	voiceButton.addEventListener('click', () => {
+		const names = Object.keys(VOICES);
+		audio(); quiet(); setVoice(names[(names.indexOf(voice) + 1) % names.length]);
+		if (state === 'idle') speak('Hallo, ich bin ' + VOICES[voice] + ', und so klinge ich.');
+	});
 	show('idle');
 	let was = null;
-	try { was = localStorage.getItem(KEY); } catch {}
+	try { was = localStorage.getItem(KEY); setVoice(localStorage.getItem(VOICE)); } catch { setVoice(); }
 	set(was === '1');
 })();
 </script>

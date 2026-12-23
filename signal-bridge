@@ -8,6 +8,10 @@ write to yourself, asks llama-server on 127.0.0.1:8080 and posts the answer back
 Everything else that arrives on the account is ignored and not stored by this program; attachments that signal-cli
 downloaded for other chats are deleted after a day.
 
+Voice messages (German, at most a minute) are written down by speech-tool (qwen-speech.service) on the same computer and then
+treated like typed text; the answer comes as text and as a voice message. /voice kerstin, /voice thorsten or /voice off (text
+only) sets how. The recording is deleted as soon as it is written down.
+
 In the chat:  /new  starts a new conversation,  /status  tells whether the model is reachable,  /memory  lists the
 stored entries,  /forget N  deletes entry N.
 Attached text files and PDFs are read and given to the model as text. Pictures are scaled down (python3-pil) and shown
@@ -40,7 +44,7 @@ Repeating appointments are expanded (python3-icalendar, python3-recurring-ical-e
 Creating appointments: with the key of a Google service account in SIGNAL_CALENDARS/ID.key.json (and the calendar shared with
 that account) the model can propose new appointments. The bridge shows each one and creates it only after the user's "ja" or
 "yes"; it has no function to change or delete one. Needs python3-cryptography. The calendar is the first one in ID.conf.
-Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_TEMPERATURE (0.6), SIGNAL_HISTORY_CHARS (60000),
+Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SPEECH_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_TEMPERATURE (0.6), SIGNAL_HISTORY_CHARS (60000),
 SIGNAL_FILE_CHARS (40000), SIGNAL_ATTACHMENTS (~/.local/share/signal-cli/attachments),
 SIGNAL_USERS (~/.local/share/qwen-signal/users: per person memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_ADMIN, SIGNAL_TZ (Europe/Berlin).
 """
@@ -49,6 +53,9 @@ import base64, glob, hashlib, http.client, io, json, os, re, shutil, sqlite3, su
 CLI = os.environ.get("SIGNAL_CLI", "/usr/local/libexec/signal-cli")
 URL = os.environ.get("QWEN_URL", "http://127.0.0.1:8080")
 SEARCH_URL = os.environ.get("SEARCH_URL", "http://127.0.0.1:8090/search-tool")
+SPEECH_URL = os.environ.get("SPEECH_URL", "http://127.0.0.1:8096/bridge")
+VOICES = ("thorsten", "kerstin")     # as in speech-tool; the first is the standard
+ALOUD_CHARS = 3000      # of an answer that are read aloud (about three minutes)
 TOOL_ROUNDS = 8         # model calls per question that may use tools (web, memory)
 SEARCH_CHARS = 24000    # of web text per question: the context is shared with the conversation
 MAX_TOKENS = int(os.environ.get("SIGNAL_MAX_TOKENS", "4000"))
@@ -148,6 +155,7 @@ class User:
         self.pending = []       # appointments that wait for the user's yes
         self.pending_since = 0
         self.outbox = os.path.join(OUTBOX, uid)
+        self.voice_file = os.path.join(USERS, uid, "voice")
         self.show_link = False  # the model asked for the QR code for a new person
         self.history = []       # the running conversation, [{"role": ..., "content": ...}]
 
@@ -211,6 +219,82 @@ def say(proc, account, text, files=()):
         rpc(proc, "send", account=account, noteToSelf=True, message=(MARK if i == 0 else "") + text[i:i + 1800], **extra)
 
 
+def speech(what, body, kind):
+    """One request to speech-tool; (answer, None) or (None, what went wrong)."""
+    try:
+        r = urllib.request.Request(SPEECH_URL + what, data=body, headers={"Content-Type": kind})
+        with urllib.request.urlopen(r, timeout=300) as f:
+            return f.read(), None
+    except urllib.error.HTTPError as e:
+        try:
+            return None, str(json.loads(e.read())["error"])
+        except (ValueError, KeyError, TypeError, OSError):
+            return None, "error %d" % e.code
+    except (OSError, http.client.HTTPException):
+        return None, "the speech service is not running"
+
+
+def listen(paths):
+    """(text, notes) of recordings; the files are deleted, whatever happens."""
+    parts, notes = [], []
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                body, wrong = speech("/stt", f.read(), "application/octet-stream")
+            text = "" if wrong else json.loads(body)["text"].strip()
+            if text:
+                parts.append(text)
+                notes.append("\U0001F3A4 \u201E%s\u201C" % text)      # shows at once what was understood
+            else:
+                notes.append("Voice message: %s." % (wrong or "I understood nothing"))
+        except (OSError, ValueError, KeyError) as e:
+            notes.append("The voice message could not be read (%s)." % type(e).__name__)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return "\n".join(parts), notes
+
+
+def voice_of(u):
+    """The voice this person chose, "off" for none."""
+    try:
+        with open(u.voice_file, encoding="utf-8") as f:
+            v = f.read().strip()
+            return v if v in VOICES + ("off",) else VOICES[0]
+    except OSError:
+        return VOICES[0]
+
+
+def choose_voice(u, words):
+    if len(words) == 1 and words[0].lower() in VOICES + ("off",):
+        os.makedirs(os.path.dirname(u.voice_file), mode=0o700, exist_ok=True)
+        with open(u.voice_file, "w", encoding="utf-8") as f:
+            f.write(words[0].lower() + "\n")
+    v = voice_of(u)
+    return "Voice messages are answered %s.\nChange it: %s" % (
+        "with text only" if v == "off" else "with text and %s's voice" % v.capitalize(),
+        ", ".join("/voice " + x for x in VOICES + ("off",) if x != v))
+
+
+def read_aloud(proc, u, account, text):
+    """The answer once more as a voice message. The text is already there, so a failure is only logged."""
+    if len(text) > ALOUD_CHARS:
+        cut = max(text.rfind(e, 0, ALOUD_CHARS) for e in (". ", "! ", "? ", "\n"))
+        text = text[:cut + 1 if cut > 0 else ALOUD_CHARS] + "\nDer Rest steht im Text."
+    body, wrong = speech("/tts", json.dumps({"text": text, "voice": voice_of(u)}).encode(), "application/json")
+    if wrong or not body:
+        log("reading aloud failed:", wrong or "nothing to say")
+        return
+    folder = os.path.join(u.outbox, "%d-%d" % (time.time(), 1000 + next_id))     # swept after an hour like other files
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "answer.m4a")
+    with open(path, "wb") as f:
+        f.write(body)
+    rpc(proc, "send", account=account, noteToSelf=True, attachment=[path], voiceNote=True)
+
+
 def is_admin(u):
     return bool(ADMIN) and u.uid == ADMIN
 
@@ -221,7 +305,7 @@ WELCOME = ("Hallo! Du bist jetzt mit dem Assistenten verbunden. Schreib ihm einf
            "Assistent beachtet nur \"Notiz an mich\", aber wer den Server verwaltet, könnte technisch an Nachrichten und Gedächtnis "
            "gelangen. Trennen kannst du ihn jederzeit: Einstellungen, Gekoppelte Geräte.\n\n"
            "(English: write to the assistant here in Note to Self. Its server is now a linked device and receives all your Signal "
-           "messages; unlink it any time under Settings, Linked devices.)\n\n/status  /new  /memory  /forget N")
+           "messages; unlink it any time under Settings, Linked devices.)\n\n/status  /new  /memory  /forget N  /voice")
 
 
 def add_user(proc, u, account):
@@ -1053,7 +1137,17 @@ def wants_saving(text, originals):
     return bool(re.match(r"\W*" + SAVE_WORDS + r"\b", text, re.I) or (originals and re.search(r"\b" + SAVE_WORDS + r"\b", text, re.I)))
 
 
-def handle(proc, u, account, text, pictures=(), originals=()):
+def handle(proc, u, account, text, pictures=(), originals=(), recordings=()):
+    aloud = ""
+    if recordings:                      # before the lock: writing it down needs no model
+        spoken, notes = listen(recordings)
+        say(proc, account, "\n".join(notes))
+        text = "\n\n".join(t for t in (text, spoken) if t)
+        if not text and not pictures:
+            return
+    if text.split()[:1] == ["/voice"]:
+        say(proc, account, choose_voice(u, text.split()[1:]))
+        return
     if text.strip() == "/adduser":      # needs no model, so it does not wait for one
         add_user(proc, u, account)
         return
@@ -1098,6 +1192,8 @@ def handle(proc, u, account, text, pictures=(), originals=()):
                 else:
                     answer, saved, send = ask(u, text, pictures, originals, wants_saving(text, originals))
                     reply, files = take_files(u, answer)
+                    if recordings:
+                        aloud = reply + ("\nSoll ich den Termin so anlegen?" if u.pending else "")
                     files += send
                     footer = saved_lines(saved, originals)
                     if u.pending:
@@ -1126,6 +1222,8 @@ def handle(proc, u, account, text, pictures=(), originals=()):
                 os.remove(o["path"])
             except OSError:
                 pass
+    if aloud and voice_of(u) != "off":  # after the lock: the next question does not wait for it
+        read_aloud(proc, u, account, aloud)
 
 
 def clean_attachments():
@@ -1221,7 +1319,7 @@ def looks_like_text(path):
 
 
 def note_to_self(params):
-    """(text, notes, pictures, originals) of a message the user wrote to themselves on another device, else None.
+    """(text, notes, pictures, originals, recordings) of a message the user wrote to themselves on another device, else None.
     text includes the content of attached text files; notes say which attachments could not be used."""
     env = params.get("envelope") or {}
     sent = (env.get("syncMessage") or {}).get("sentMessage") or {}
@@ -1234,6 +1332,8 @@ def note_to_self(params):
     if sent.get("groupInfo") or not (dest & me):
         return None      # written to someone else or to a group
     parts, notes, pictures = [text] if text else [], [], []
+    recordings = [attachment_path(a) for a in files if (a.get("contentType") or "").lower().startswith("audio/")]
+    files = [a for a in files if not (a.get("contentType") or "").lower().startswith("audio/")]
     originals = [{"path": attachment_path(a), "kind": (a.get("contentType") or "").lower(),
                   "name": a.get("filename") or "original" + {"image/jpeg": ".jpg", "image/png": ".png", "application/pdf": ".pdf"}
                   .get((a.get("contentType") or "").lower(), "")}
@@ -1262,7 +1362,7 @@ def note_to_self(params):
             parts.append(t)
         if n:
             notes.append(n)
-    return "\n\n".join(parts), notes, pictures, originals
+    return "\n\n".join(parts), notes, pictures, originals, recordings
 
 
 def main():
@@ -1294,11 +1394,12 @@ def main():
         if got and not u:
             log("a message was ignored: its account is not certain")
         if u:
-            text, notes, pictures, originals = got
+            text, notes, pictures, originals, recordings = got
             if notes:
                 say(proc, params["account"], "\n".join(notes))
-            if text or pictures:
-                threading.Thread(target=handle, args=(proc, u, params["account"], text, pictures, originals), daemon=True).start()
+            if text or pictures or recordings:
+                threading.Thread(target=handle, args=(proc, u, params["account"], text, pictures, originals, recordings),
+                                 daemon=True).start()
     sys.exit(proc.wait() or 1)   # signal-cli ended: let systemd restart the bridge
 
 

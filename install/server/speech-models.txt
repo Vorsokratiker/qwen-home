@@ -1,3 +1,5 @@
 49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin
 fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f https://huggingface.co/rhasspy/piper-voices/resolve/97f2183611472245675bc257b5849a85ad0e853e/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
 e5bb7410dcbbcc0be6f4544f6bc66612b315ab5cb3099ec44bb46d860bc7cca9 https://huggingface.co/rhasspy/piper-voices/resolve/97f2183611472245675bc257b5849a85ad0e853e/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+c56d70475fb99248a20e60dafbcd107475e60d7e01deec18ba65201d288d015d https://huggingface.co/rhasspy/piper-voices/resolve/97f2183611472245675bc257b5849a85ad0e853e/de/de_DE/kerstin/medium/de_DE-kerstin-medium.onnx
+cf620f4fa16400f7e49d16b08fda3979d50f12d245870c0657e3b2e7ebf05081 https://huggingface.co/rhasspy/piper-voices/resolve/97f2183611472245675bc257b5849a85ad0e853e/de/de_DE/kerstin/medium/de_DE-kerstin-medium.onnx.json

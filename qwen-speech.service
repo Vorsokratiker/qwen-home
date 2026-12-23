@@ -1,5 +1,6 @@
-# Speech for the model's chat page (speech-tool): whisper.cpp writes down recordings, Piper reads answers aloud, German only.
-# Reachable only through the web login: Caddy forwards /speech-tool with the logged-in user in Remote-User.
+# Speech for the model's chat page and the Signal bridge (speech-tool): whisper.cpp writes down recordings, Piper reads answers aloud, German only.
+# The page reaches it only through the web login: Caddy forwards /speech-tool with the logged-in user in Remote-User. The
+# bridge on this computer uses /bridge, which Caddy does not forward.
 # Programs and models: /opt/qwen-speech. The other services on this server come first (Nice, CPUWeight, MemoryMax).
 [Unit]
 Description=Speech for the model's chat page
@@ -13,7 +14,7 @@ RestartSec=10
 UMask=0077
 Nice=10
 CPUWeight=20
-MemoryMax=1200M
+MemoryMax=1400M
 MemorySwapMax=0
 OOMPolicy=continue
 TasksMax=64

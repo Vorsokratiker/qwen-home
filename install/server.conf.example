@@ -27,8 +27,8 @@ SMTP_SENDER=                # e.g. "Model login <me@example.org>"
 SIGNAL_ADMIN=               # your Signal ID (the bridge's /status shows it after linking); may add people
 BACKUP_READER=              # optional: group (e.g. your login on this server) that may read the encrypted memory backups
 
-# Speech mode on the chat page: ask by voice, answers are read aloud (German only; whisper.cpp and Piper on this server, about
-# 1 GB of disk and up to 1.2 GB of memory while it works). yes or no
+# Speech mode on the chat page and voice messages in Signal: ask by voice, answers are read aloud (German only; whisper.cpp and
+# Piper on this server, about 1 GB of disk and up to 1.4 GB of memory while it works). yes or no
 SPEECH=no
 
 # Swap file in MB, a cushion so that a memory peak kills nothing; only made when the server has no swap yet. 0 = none

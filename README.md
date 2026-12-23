@@ -19,10 +19,13 @@ llama-server with enough memory works the same way.
 
 ```mermaid
 flowchart LR
-  subgraph you["Phone, PC, other devices"]
+  subgraph you["Phone or any PC, no tailnet needed"]
     sig["Signal app"]
     web["Browser"]
+  end
+  subgraph dev["Qwen Code device, in the tailnet"]
     qc["Qwen Code"]
+    ts["Tailscale"]
   end
   sigsrv["Signal servers"]
   subgraph server["Always-on server, public IP"]
@@ -55,13 +58,16 @@ flowchart LR
   mem --> db
   mem --> gcal
   search --> webnet
-  qc -->|"prompt (tailnet)"| llama
+  qc --> ts
+  ts -->|"prompt (tailnet)"| llama
+  ts -.->|"joins the tailnet, outgoing"| hs
   pull -.->|"encrypted copies over SSH"| db
   llama -.->|"joins the tailnet, outgoing"| hs
 ```
 
 "Tailnet" is the private network (WireGuard through Tailscale, coordinated by your Headscale): every device connects
-outwards, and the relay on the server carries the traffic when two devices cannot reach each other directly.
+outwards, and the relay on the server carries the traffic when two devices cannot reach each other directly. The server, the model
+computer and every device with Qwen Code are in it; a phone with Signal or a browser on the chat page does not need it.
 
 A question from Signal: you write in your "Note to Self" chat → Signal's servers → signal-cli on the server, which keeps an
 outgoing connection open → `signal-bridge` adds your conversation and asks the model on the laptop through the tailnet → the model
